@@ -131,11 +131,11 @@
   .zoom-wrap {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     font-size: 12px;
     color: var(--muted);
-    flex: 1 1 240px;
-    min-width: 200px;
+    flex: 1 1 200px;
+    min-width: 180px;
   }
   .zoom-wrap span {
     white-space: nowrap;
@@ -143,10 +143,21 @@
   }
   .zoom-wrap input[type="range"] {
     flex: 1;
-    min-width: 150px;
+    min-width: 120px;
     height: 28px;
     cursor: pointer;
     accent-color: var(--accent);
+  }
+  .offset-input {
+    width: 72px;
+    padding: 5px 6px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: #0c0c10;
+    color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    text-align: right;
   }
   main {
     padding: 14px 16px 80px;
@@ -481,7 +492,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">HD画質・完全同期補正済</span>
+      <span class="badge">HD画質・バー補正対応</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -495,6 +506,10 @@
     <button type="button" id="playBtn" class="primary">▶ 再生</button>
     <button type="button" id="stopBtn">■ 停止</button>
     <div class="timecode" id="timecode">00:00.000</div>
+    <div class="zoom-wrap" style="flex: 0 1 160px; min-width: 148px;">
+      <span>バー補正(ms)</span>
+      <input type="number" id="playheadOffsetInput" class="offset-input" value="0" step="10" aria-label="バー補正ミリ秒">
+    </div>
     <div class="zoom-wrap">
       <span>波形拡大</span>
       <input type="range" id="zoomSlider" min="0" max="100" step="0.5" value="50">
@@ -581,6 +596,7 @@
     playBtn: document.getElementById('playBtn'),
     stopBtn: document.getElementById('stopBtn'),
     timecode: document.getElementById('timecode'),
+    playheadOffsetInput: document.getElementById('playheadOffsetInput'),
     zoomSlider: document.getElementById('zoomSlider'),
     emptyState: document.getElementById('emptyState'),
     tracks: document.getElementById('tracks'),
@@ -1035,7 +1051,9 @@
 
       const ph = document.createElement('div');
       ph.className = 'playhead';
-      ph.style.left = `${state.currentSec * state.pxPerSec}px`;
+      const manualOffsetSec = (Number(els.playheadOffsetInput?.value) || 0) / 1000;
+      const visualSec = Math.max(0, state.currentSec + manualOffsetSec);
+      ph.style.left = `${visualSec * state.pxPerSec}px`;
       wrap.appendChild(ph);
 
       if (track.buffer && track.peaks) {
@@ -1173,8 +1191,8 @@
     const totalDur = getTotalDuration();
     const tick = () => {
       if (!state.isPlaying) return;
-      // 音声のハードウェア出力遅延を差し引いて、赤い再生バーと実際の音を一致させる
       const latency = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
+      const manualOffsetSec = (Number(els.playheadOffsetInput?.value) || 0) / 1000;
       const rawElapsed = ctx.currentTime - state.playStartCtxTime;
       state.currentSec = state.playOffsetSec + Math.max(0, rawElapsed - latency);
       if (state.currentSec >= totalDur) {
@@ -1182,8 +1200,10 @@
         stopPlayback();
         scrollAllWaveAreas(0);
       }
-      els.timecode.textContent = formatTime(state.currentSec);
-      const px = state.currentSec * state.pxPerSec;
+      // 赤いバーとタイムコードの表示だけに手動補正を適用（書き出しデータには影響しない）
+      const visualSec = Math.max(0, state.currentSec + manualOffsetSec);
+      els.timecode.textContent = formatTime(visualSec);
+      const px = visualSec * state.pxPerSec;
       document.querySelectorAll('.playhead').forEach(ph => {
         ph.style.left = `${px}px`;
       });
@@ -1424,7 +1444,6 @@
     els.progressText.textContent = `実写動画を合成＆録画中...（HD画質・${actualExt.toUpperCase()}形式）`;
     rec.start(1000);
 
-    // 録画開始と「同時」に音声と映像の基準時刻をスタートさせる
     const now = ctx.currentTime;
     const startTs = performance.now();
     state.tracks.forEach(t => {
@@ -1505,9 +1524,17 @@
     clearTimeout(resumeTimer);
     stopPlayback();
     state.currentSec = 0;
-    els.timecode.textContent = formatTime(0);
-    document.querySelectorAll('.playhead').forEach(ph => ph.style.left = '0px');
+    const manualOffsetSec = (Number(els.playheadOffsetInput?.value) || 0) / 1000;
+    const visualSec = Math.max(0, manualOffsetSec);
+    els.timecode.textContent = formatTime(visualSec);
+    document.querySelectorAll('.playhead').forEach(ph => ph.style.left = `${visualSec * state.pxPerSec}px`);
     scrollAllWaveAreas(0);
+  });
+  els.playheadOffsetInput.addEventListener('input', () => {
+    const manualOffsetSec = (Number(els.playheadOffsetInput?.value) || 0) / 1000;
+    const visualSec = Math.max(0, state.currentSec + manualOffsetSec);
+    els.timecode.textContent = formatTime(visualSec);
+    document.querySelectorAll('.playhead').forEach(ph => ph.style.left = `${visualSec * state.pxPerSec}px`);
   });
   els.zoomSlider.addEventListener('input', (e) => {
     state.pxPerSec = sliderToPxPerSec(Number(e.target.value));
