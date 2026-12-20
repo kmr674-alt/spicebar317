@@ -180,7 +180,7 @@
   }
   .track {
     display: grid;
-    grid-template-columns: 290px 1fr;
+    grid-template-columns: 300px 1fr;
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 12px;
@@ -194,7 +194,7 @@
     border-right: 1px solid var(--border);
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 7px;
     background: var(--panel);
   }
   @media (max-width: 760px) {
@@ -256,7 +256,7 @@
     color: #111;
   }
   .reset-zero-btn {
-    padding: 4px 8px;
+    padding: 4px 7px;
     font-size: 11px;
     border-radius: 6px;
     background: #2a2a38;
@@ -276,10 +276,41 @@
   }
   .nudge-row button {
     flex: 1;
-    padding: 5px 4px;
+    padding: 4px 2px;
     font-size: 11px;
     font-family: ui-monospace, monospace;
-    min-width: 36px;
+    min-width: 34px;
+  }
+  .trim-row {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+  }
+  .trim-row button {
+    flex: 1;
+    padding: 4px 5px;
+    font-size: 10px;
+    border-radius: 6px;
+    background: #20202b;
+    border-color: #3a3a4c;
+    color: #e2e8f0;
+    white-space: nowrap;
+  }
+  .trim-row button:hover {
+    border-color: var(--warn);
+    color: #fff;
+  }
+  .trim-row button.trim-reset-btn {
+    flex: 0 0 auto;
+    padding: 4px 6px;
+    color: var(--muted);
+  }
+  .trim-info {
+    font-size: 10px;
+    color: var(--muted);
+    font-family: ui-monospace, monospace;
+    display: flex;
+    justify-content: space-between;
   }
   .vol-row {
     display: flex;
@@ -291,7 +322,7 @@
   .vol-row input[type="range"] { flex: 1; }
   .wave-area {
     position: relative;
-    min-height: 118px;
+    min-height: 140px;
     background: #101016;
     overflow-x: auto;
     overflow-y: hidden;
@@ -303,20 +334,68 @@
   .wave-canvas-wrap {
     position: relative;
     height: 100%;
-    min-height: 118px;
+    min-height: 140px;
   }
   .wave-bar {
     position: absolute;
-    top: 12px;
-    bottom: 12px;
+    top: 16px;
+    bottom: 16px;
     border-radius: 6px;
     overflow: hidden;
     border: 1px solid rgba(255,255,255,0.2);
+    cursor: grab;
   }
+  .wave-bar:active { cursor: grabbing; }
   .wave-bar canvas {
     display: block;
     width: 100%;
     height: 100%;
+    pointer-events: none;
+  }
+  .trim-shade {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: rgba(8, 8, 12, 0.72);
+    pointer-events: none;
+    z-index: 2;
+  }
+  .trim-shade.left {
+    left: 0;
+    border-right: 2px solid var(--warn);
+  }
+  .trim-shade.right {
+    right: 0;
+    border-left: 2px solid var(--warn);
+  }
+  .trim-handle {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 14px;
+    background: rgba(245, 158, 11, 0.35);
+    cursor: ew-resize;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    touch-action: none;
+  }
+  .trim-handle::after {
+    content: '';
+    width: 3px;
+    height: 28px;
+    border-radius: 2px;
+    background: var(--warn);
+  }
+  .trim-handle:hover, .trim-handle:active {
+    background: rgba(245, 158, 11, 0.65);
+  }
+  .trim-handle.left {
+    transform: translateX(-50%);
+  }
+  .trim-handle.right {
+    transform: translateX(50%);
   }
   .playhead {
     position: absolute;
@@ -325,7 +404,7 @@
     width: 2px;
     background: #ff4d4f;
     pointer-events: none;
-    z-index: 5;
+    z-index: 6;
   }
   .file-assign {
     position: absolute;
@@ -492,7 +571,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">HD画質・バー補正対応</span>
+      <span class="badge">HD画質・前後カット対応</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -548,7 +627,7 @@
       <br><a id="manualDownloadLink" href="#" download="spicebar-4split.mp4">ファイルを保存する</a>
     </div>
     <div style="font-size:12px;color:var(--muted);margin-top:8px;">
-      配置反映済み・Android / iPhone 混在対策（30fps固定・48kHz統一・遅延補正 <code>adelay</code>）FFmpeg コマンド：
+      配置・前後カット反映済み（30fps固定・48kHz統一・遅延補正 <code>adelay</code>）FFmpeg コマンド：
     </div>
     <pre id="ffmpegCmd" class="cmd"></pre>
   </div>
@@ -563,6 +642,7 @@
   const COLORS = ['#5e81f4', '#38c172', '#f59e0b', '#e55353'];
   const EMOJIS = ['🥁', '🎸', '🎹', '🎤'];
   const SLOT_NAMES = ['左上', '右上', '左下', '右下'];
+  const MIN_CLIP_MS = 100;
 
   const state = {
     tracks: [],
@@ -645,6 +725,17 @@
     const m = Math.floor(s / 60);
     const r = s - m * 60;
     return `${String(m).padStart(2, '0')}:${r.toFixed(3).padStart(6, '0')}`;
+  }
+
+  function getTrimBounds(track) {
+    const durMs = Math.max(0, (track.duration || 0) * 1000);
+    const startMs = Math.max(0, Math.min(track.trimStartMs || 0, Math.max(0, durMs - MIN_CLIP_MS)));
+    const endMs = Math.max(0, Math.min(track.trimEndMs || 0, Math.max(0, durMs - startMs - MIN_CLIP_MS)));
+    const clipStartSec = startMs / 1000;
+    const clipDurSec = Math.max(0, (durMs - startMs - endMs) / 1000);
+    const timelineStartSec = (track.offsetMs / 1000) + clipStartSec;
+    const timelineEndSec = timelineStartSec + clipDurSec;
+    return { durMs, startMs, endMs, clipStartSec, clipDurSec, timelineStartSec, timelineEndSec };
   }
 
   function pickRecorderMime() {
@@ -823,6 +914,8 @@
       track.buffer = await extractAudioViaFFmpeg(file, track.name);
     }
     track.duration = track.buffer.duration;
+    track.trimStartMs = 0;
+    track.trimEndMs = 0;
     track.peaks = computePeaks(track.buffer, Math.min(800, Math.max(200, Math.floor(track.duration * 40))));
     track.loading = false;
   }
@@ -850,6 +943,8 @@
         peaks: null,
         duration: 0,
         offsetMs: 0,
+        trimStartMs: 0,
+        trimEndMs: 0,
         volume: 0.9,
         muted: false,
         solo: false,
@@ -890,6 +985,8 @@
       peaks: null,
       duration: 0,
       offsetMs: 0,
+      trimStartMs: 0,
+      trimEndMs: 0,
       volume: 0.9,
       muted: false,
       solo: false,
@@ -937,6 +1034,7 @@
     const totalW = Math.max(600, Math.ceil(totalDur * state.pxPerSec));
 
     state.tracks.forEach(track => {
+      const bounds = getTrimBounds(track);
       const row = document.createElement('div');
       row.className = 'track';
 
@@ -968,6 +1066,15 @@
           <button type="button" data-d="1">+1</button>
           <button type="button" data-d="10">+10</button>
           <button type="button" data-d="100">+100</button>
+        </div>
+        <div class="trim-row">
+          <button type="button" class="trim-start-btn" title="現在の赤いバーより前をカット">◀ ここまでカット</button>
+          <button type="button" class="trim-end-btn" title="現在の赤いバーより後をカット">ここからカット ▶</button>
+          <button type="button" class="trim-reset-btn" title="前後カットを解除">解除</button>
+        </div>
+        <div class="trim-info">
+          <span class="trim-start-label">前カット: ${(bounds.startMs / 1000).toFixed(2)}s</span>
+          <span class="trim-end-label">後カット: ${(bounds.endMs / 1000).toFixed(2)}s</span>
         </div>
         <div class="vol-row">
           <span>音量</span>
@@ -1009,6 +1116,8 @@
         track.file = f;
         track.buffer = null;
         track.peaks = null;
+        track.trimStartMs = 0;
+        track.trimEndMs = 0;
         track.thumbUrl = await extractVideoThumb(f, track.name, track.color);
         try {
           await decodeTrackFile(track, f);
@@ -1027,6 +1136,50 @@
           restartPlaybackIfPlaying();
         });
       });
+
+      // 現在の再生位置で前をカット
+      header.querySelector('.trim-start-btn').addEventListener('click', () => {
+        if (!track.buffer) return;
+        const b = getTrimBounds(track);
+        const manualOffsetSec = (Number(els.playheadOffsetInput?.value) || 0) / 1000;
+        const playSec = Math.max(0, state.currentSec + manualOffsetSec);
+        const relMs = (playSec * 1000) - track.offsetMs;
+        if (relMs <= 0 || relMs >= b.durMs - b.endMs - MIN_CLIP_MS) {
+          showToast('赤いバーを波形の有効範囲内に置いてください', 2000);
+          return;
+        }
+        track.trimStartMs = Math.round(relMs);
+        renderTracks();
+        restartPlaybackIfPlaying();
+        showToast(`「${track.name}」の前を ${(track.trimStartMs / 1000).toFixed(2)}s カットしました`, 1800);
+      });
+
+      // 現在の再生位置で後をカット
+      header.querySelector('.trim-end-btn').addEventListener('click', () => {
+        if (!track.buffer) return;
+        const b = getTrimBounds(track);
+        const manualOffsetSec = (Number(els.playheadOffsetInput?.value) || 0) / 1000;
+        const playSec = Math.max(0, state.currentSec + manualOffsetSec);
+        const relMs = (playSec * 1000) - track.offsetMs;
+        if (relMs >= b.durMs || relMs <= b.startMs + MIN_CLIP_MS) {
+          showToast('赤いバーを波形の有効範囲内に置いてください', 2000);
+          return;
+        }
+        track.trimEndMs = Math.round(b.durMs - relMs);
+        renderTracks();
+        restartPlaybackIfPlaying();
+        showToast(`「${track.name}」の後を ${(track.trimEndMs / 1000).toFixed(2)}s カットしました`, 1800);
+      });
+
+      // 前後カットを解除
+      header.querySelector('.trim-reset-btn').addEventListener('click', () => {
+        track.trimStartMs = 0;
+        track.trimEndMs = 0;
+        renderTracks();
+        restartPlaybackIfPlaying();
+        showToast(`「${track.name}」の前後カットを解除しました`, 1800);
+      });
+
       const volSlider = header.querySelector('.vol-row input');
       const volText = header.querySelectorAll('.vol-row span')[1];
       volSlider.addEventListener('input', (e) => {
@@ -1068,7 +1221,7 @@
 
         const cv = document.createElement('canvas');
         cv.width = Math.max(80, Math.floor(widthPx));
-        cv.height = 94;
+        cv.height = 108;
         const ctx2 = cv.getContext('2d');
         ctx2.fillStyle = track.color;
         const peaks = track.peaks;
@@ -1079,6 +1232,109 @@
         }
         bar.appendChild(cv);
 
+        // カット部分のグレーアウト表示
+        const leftShade = document.createElement('div');
+        leftShade.className = 'trim-shade left';
+        const rightShade = document.createElement('div');
+        rightShade.className = 'trim-shade right';
+        const updateShades = () => {
+          const b = getTrimBounds(track);
+          const lPx = (b.startMs / 1000) * state.pxPerSec;
+          const rPx = (b.endMs / 1000) * state.pxPerSec;
+          leftShade.style.width = `${lPx}px`;
+          leftShade.style.display = b.startMs > 0 ? 'block' : 'none';
+          rightShade.style.width = `${rPx}px`;
+          rightShade.style.display = b.endMs > 0 ? 'block' : 'none';
+          leftHandle.style.left = `${lPx}px`;
+          rightHandle.style.right = `${rPx}px`;
+          header.querySelector('.trim-start-label').textContent = `前カット: ${(b.startMs / 1000).toFixed(2)}s`;
+          header.querySelector('.trim-end-label').textContent = `後カット: ${(b.endMs / 1000).toFixed(2)}s`;
+        };
+
+        // 左右ドラッグ用ハンドル
+        const leftHandle = document.createElement('div');
+        leftHandle.className = 'trim-handle left';
+        leftHandle.title = 'ドラッグして先頭をカット';
+        const rightHandle = document.createElement('div');
+        rightHandle.className = 'trim-handle right';
+        rightHandle.title = 'ドラッグして末尾をカット';
+
+        bar.appendChild(leftShade);
+        bar.appendChild(rightShade);
+        bar.appendChild(leftHandle);
+        bar.appendChild(rightHandle);
+        updateShades();
+
+        // 左ハンドルドラッグ（前カット）
+        let tStartX = 0;
+        let tStartVal = 0;
+        let wasPlayingTrim = false;
+        leftHandle.addEventListener('pointerdown', (e) => {
+          tStartX = e.clientX;
+          tStartVal = track.trimStartMs || 0;
+          wasPlayingTrim = state.isPlaying;
+          if (wasPlayingTrim) {
+            clearTimeout(resumeTimer);
+            stopPlayback();
+          }
+          leftHandle.setPointerCapture(e.pointerId);
+          e.stopPropagation();
+        });
+        leftHandle.addEventListener('pointermove', (e) => {
+          if (!leftHandle.hasPointerCapture(e.pointerId)) return;
+          const dx = e.clientX - tStartX;
+          const durMs = track.duration * 1000;
+          const maxStart = Math.max(0, durMs - (track.trimEndMs || 0) - MIN_CLIP_MS);
+          track.trimStartMs = Math.round(Math.max(0, Math.min(maxStart, tStartVal + (dx / state.pxPerSec) * 1000)));
+          updateShades();
+        });
+        const endLeftTrim = (e) => {
+          if (leftHandle.hasPointerCapture(e.pointerId)) {
+            leftHandle.releasePointerCapture(e.pointerId);
+          }
+          if (wasPlayingTrim) {
+            wasPlayingTrim = false;
+            clearTimeout(resumeTimer);
+            resumeTimer = setTimeout(() => startPlayback(), 40);
+          }
+        };
+        leftHandle.addEventListener('pointerup', endLeftTrim);
+        leftHandle.addEventListener('pointercancel', endLeftTrim);
+
+        // 右ハンドルドラッグ（後カット）
+        rightHandle.addEventListener('pointerdown', (e) => {
+          tStartX = e.clientX;
+          tStartVal = track.trimEndMs || 0;
+          wasPlayingTrim = state.isPlaying;
+          if (wasPlayingTrim) {
+            clearTimeout(resumeTimer);
+            stopPlayback();
+          }
+          rightHandle.setPointerCapture(e.pointerId);
+          e.stopPropagation();
+        });
+        rightHandle.addEventListener('pointermove', (e) => {
+          if (!rightHandle.hasPointerCapture(e.pointerId)) return;
+          const dx = tStartX - e.clientX;
+          const durMs = track.duration * 1000;
+          const maxEnd = Math.max(0, durMs - (track.trimStartMs || 0) - MIN_CLIP_MS);
+          track.trimEndMs = Math.round(Math.max(0, Math.min(maxEnd, tStartVal + (dx / state.pxPerSec) * 1000)));
+          updateShades();
+        });
+        const endRightTrim = (e) => {
+          if (rightHandle.hasPointerCapture(e.pointerId)) {
+            rightHandle.releasePointerCapture(e.pointerId);
+          }
+          if (wasPlayingTrim) {
+            wasPlayingTrim = false;
+            clearTimeout(resumeTimer);
+            resumeTimer = setTimeout(() => startPlayback(), 40);
+          }
+        };
+        rightHandle.addEventListener('pointerup', endRightTrim);
+        rightHandle.addEventListener('pointercancel', endRightTrim);
+
+        // 波形中央ドラッグ（全体タイミング移動）
         let startX = 0;
         let startOff = 0;
         let wasPlayingBeforeDrag = false;
@@ -1168,6 +1424,9 @@
     state.tracks.forEach(t => {
       if (!t.buffer) return;
       if (anySolo ? !t.solo : t.muted) return;
+      const b = getTrimBounds(t);
+      if (b.clipDurSec <= 0) return;
+
       const src = ctx.createBufferSource();
       src.buffer = t.buffer;
       const gain = ctx.createGain();
@@ -1175,12 +1434,13 @@
       src.connect(gain);
       gain.connect(ctx.destination);
 
-      const trackStart = t.offsetMs / 1000;
-      const diff = trackStart - state.playOffsetSec;
+      const diff = b.timelineStartSec - state.playOffsetSec;
       if (diff >= 0) {
-        src.start(now + diff, 0);
-      } else if (-diff < t.duration) {
-        src.start(now, -diff);
+        src.start(now + diff, b.clipStartSec, b.clipDurSec);
+      } else if (-diff < b.clipDurSec) {
+        const playFrom = b.clipStartSec + (-diff);
+        const playDur = b.clipDurSec - (-diff);
+        src.start(now, playFrom, playDur);
       } else {
         return;
       }
@@ -1200,7 +1460,6 @@
         stopPlayback();
         scrollAllWaveAreas(0);
       }
-      // 赤いバーとタイムコードの表示だけに手動補正を適用（書き出しデータには影響しない）
       const visualSec = Math.max(0, state.currentSec + manualOffsetSec);
       els.timecode.textContent = formatTime(visualSec);
       const px = visualSec * state.pxPerSec;
@@ -1231,10 +1490,17 @@
     const ordered = getOrderedTracks();
     const activeEntries = ordered.map((t, slotIdx) => ({ t, slotIdx })).filter(x => x.t && (x.t.buffer || x.t.fileName !== '未読込'));
     if (!activeEntries.length) return '# メンバーを追加してください';
-    const inputs = activeEntries.map(x => `-i "${x.t.fileName}"`).join(' ');
+    const inputs = activeEntries.map(x => {
+      const b = getTrimBounds(x.t);
+      const trimOpts = [];
+      if (b.startMs > 0) trimOpts.push(`-ss ${(b.startMs / 1000).toFixed(3)}`);
+      if (b.endMs > 0 && b.clipDurSec > 0) trimOpts.push(`-t ${b.clipDurSec.toFixed(3)}`);
+      return `${trimOpts.join(' ')} -i "${x.t.fileName}"`.trim();
+    }).join(' ');
     const vFilters = activeEntries.map((x, i) => `[${i}:v]fps=30,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1[v${x.slotIdx}]`).join(';');
     const aFilters = activeEntries.map((x, i) => {
-      const delay = Math.max(0, Math.round(x.t.offsetMs));
+      const b = getTrimBounds(x.t);
+      const delay = Math.max(0, Math.round(b.timelineStartSec * 1000));
       return `[${i}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${x.t.volume.toFixed(2)},adelay=${delay}|${delay}[a${i}]`;
     }).join(';');
     const bg = `color=c=black:s=1280x720:r=30[base]`;
@@ -1343,9 +1609,11 @@
     if (ctx.state === 'suspended') {
       try { await ctx.resume(); } catch {}
     }
-    const minOffsetSec = Math.min(0, ...state.tracks.map(t => t.offsetMs / 1000));
-    const maxEndSec = Math.max(...state.tracks.map(t => (t.offsetMs / 1000) + (t.duration || 0)));
-    const totalDur = Math.max(1, maxEndSec - minOffsetSec);
+
+    const boundsList = playable.map(t => getTrimBounds(t));
+    const minStartSec = Math.min(0, ...boundsList.map(b => b.timelineStartSec));
+    const maxEndSec = Math.max(...boundsList.map(b => b.timelineEndSec));
+    const totalDur = Math.max(1, maxEndSec - minStartSec);
 
     els.renderVideoBtn.disabled = true;
     els.progressWrap.classList.add('active');
@@ -1397,12 +1665,12 @@
 
     mediaList.forEach(m => {
       if (!m || m.type !== 'video') return;
-      const startAt = (m.track.offsetMs / 1000) - minOffsetSec;
-      if (startAt < 0) {
-        m.el.currentTime = Math.min(m.el.duration || 0, -startAt);
-      } else {
-        m.el.currentTime = 0;
-      }
+      const b = getTrimBounds(m.track);
+      const startAt = b.timelineStartSec - minStartSec;
+      const initialVideoTime = startAt < 0 ? b.clipStartSec + (-startAt) : b.clipStartSec;
+      try {
+        m.el.currentTime = Math.min(m.el.duration || initialVideoTime, initialVideoTime);
+      } catch {}
     });
 
     const dest = ctx.createMediaStreamDestination();
@@ -1449,17 +1717,20 @@
     state.tracks.forEach(t => {
       if (!t.buffer) return;
       if (anySolo ? !t.solo : t.muted) return;
+      const b = getTrimBounds(t);
+      if (b.clipDurSec <= 0) return;
+
       const s = ctx.createBufferSource();
       s.buffer = t.buffer;
       const g = ctx.createGain();
       g.gain.value = t.volume;
       s.connect(g);
       g.connect(dest);
-      const startAt = (t.offsetMs / 1000) - minOffsetSec;
+      const startAt = b.timelineStartSec - minStartSec;
       if (startAt >= 0) {
-        s.start(now + startAt, 0);
-      } else {
-        s.start(now, -startAt);
+        s.start(now + startAt, b.clipStartSec, b.clipDurSec);
+      } else if (-startAt < b.clipDurSec) {
+        s.start(now, b.clipStartSec + (-startAt), b.clipDurSec - (-startAt));
       }
       srcs.push(s);
     });
@@ -1476,11 +1747,13 @@
         const y = Math.floor(i / 2) * 360;
         const m = mediaList[i];
         if (!m) continue;
+        const b = getTrimBounds(m.track);
+        const startAt = b.timelineStartSec - minStartSec;
+        const endAt = startAt + b.clipDurSec;
 
-        if (m.type === 'video') {
-          const startAt = (m.track.offsetMs / 1000) - minOffsetSec;
-          const targetTime = elapsed - startAt;
-          if (targetTime >= 0 && targetTime <= (m.el.duration || 999)) {
+        if (elapsed >= startAt && elapsed <= endAt) {
+          if (m.type === 'video') {
+            const targetTime = b.clipStartSec + (elapsed - startAt);
             if (!m.started) {
               m.started = true;
               m.el.play().catch(() => {});
@@ -1489,12 +1762,14 @@
             } else if (Math.abs(m.el.currentTime - targetTime) > 1.0) {
               try { m.el.currentTime = targetTime; } catch {}
             }
-          }
-          try {
+            try {
+              cctx.drawImage(m.el, x + 4, y + 4, 632, 352);
+            } catch {}
+          } else {
             cctx.drawImage(m.el, x + 4, y + 4, 632, 352);
-          } catch {}
-        } else {
-          cctx.drawImage(m.el, x + 4, y + 4, 632, 352);
+          }
+        } else if (m.type === 'video' && m.started && !m.el.paused) {
+          m.el.pause();
         }
       }
 
@@ -1549,7 +1824,17 @@
     syncSlots();
     const data = state.slots.map((id, slotIdx) => {
       const t = id ? getTrackById(id) : null;
-      return t ? { slot: SLOT_NAMES[slotIdx], name: t.name, fileName: t.fileName, offsetMs: t.offsetMs, volume: t.volume, muted: t.muted, solo: t.solo } : { slot: SLOT_NAMES[slotIdx], empty: true };
+      return t ? {
+        slot: SLOT_NAMES[slotIdx],
+        name: t.name,
+        fileName: t.fileName,
+        offsetMs: t.offsetMs,
+        trimStartMs: t.trimStartMs || 0,
+        trimEndMs: t.trimEndMs || 0,
+        volume: t.volume,
+        muted: t.muted,
+        solo: t.solo
+      } : { slot: SLOT_NAMES[slotIdx], empty: true };
     });
     triggerDownload(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), 'spicebar-project.json');
   });
