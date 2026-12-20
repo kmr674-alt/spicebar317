@@ -303,7 +303,6 @@
     font-size: 13px;
     pointer-events: none;
   }
-  /* Modal */
   .modal-backdrop {
     position: fixed;
     inset: 0;
@@ -437,7 +436,7 @@
 <header>
   <h1>
     弾いてみた 波形同期エディタ
-    <span class="badge">最大4分割</span>
+    <span class="badge">最大4分割・実写合成対応</span>
   </h1>
   <div class="toolbar">
     <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -476,7 +475,7 @@
     </h2>
     <div id="gridPreview" class="grid-preview"></div>
     <div class="export-actions">
-      <button type="button" id="renderVideoBtn" class="success">▶ 合成動画を書き出し＆保存</button>
+      <button type="button" id="renderVideoBtn" class="success">▶ 実写動画を合成して書き出し＆保存</button>
       <button type="button" id="downloadShBtn">FFmpegスクリプト (.sh) 保存</button>
       <button type="button" id="downloadJsonBtn">プロジェクト設定 (.json) 保存</button>
     </div>
@@ -486,7 +485,7 @@
     </div>
     <div id="downloadFallback" class="download-fallback">
       自動ダウンロードが開始されない場合は、こちらをタップして保存してください：
-      <br><a id="manualDownloadLink" href="#" download="hikitemita-mix.webm">ファイルを保存する</a>
+      <br><a id="manualDownloadLink" href="#" download="hikitemita-4split.webm">ファイルを保存する</a>
     </div>
     <div style="font-size:12px;color:var(--muted);margin-top:8px;">
       Android / iPhone 混在対策（30fps固定・48kHz統一・遅延補正 <code>adelay</code>）済み FFmpeg コマンド：
@@ -663,6 +662,7 @@
         id: state.nextId++,
         name: baseName,
         fileName: file.name,
+        file: file,
         color,
         thumbUrl: makeFallbackThumb(baseName, color, EMOJIS[idx % EMOJIS.length]),
         buffer: null,
@@ -702,6 +702,7 @@
       id: state.nextId++,
       name,
       fileName: '未読込',
+      file: null,
       color,
       thumbUrl: makeFallbackThumb(name, color, EMOJIS[idx % EMOJIS.length]),
       buffer: null,
@@ -752,6 +753,7 @@
         id: state.nextId++,
         name: sp.name,
         fileName: sp.file,
+        file: null,
         color,
         thumbUrl: makeFallbackThumb(sp.name, color, sp.emoji),
         buffer: buf,
@@ -843,6 +845,7 @@
         if (!f) return;
         const ctx = ensureAudioCtx();
         track.fileName = f.name;
+        track.file = f;
         track.thumbUrl = await extractVideoThumb(f, track.name, track.color);
         try {
           const ab = await f.arrayBuffer();
@@ -901,7 +904,6 @@
         }
         bar.appendChild(cv);
 
-        // Drag to shift offsetMs
         let startX = 0;
         let startOff = 0;
         bar.addEventListener('pointerdown', (e) => {
@@ -1053,24 +1055,59 @@
       showToast('書き出す音源がありません');
       return;
     }
+    stopPlayback();
     const ctx = ensureAudioCtx();
-    const dur = Math.min(20, getTotalDuration());
+    const minOffsetSec = Math.min(0, ...state.tracks.map(t => t.offsetMs / 1000));
+    const maxEndSec = Math.max(...state.tracks.map(t => (t.offsetMs / 1000) + (t.duration || 0)));
+    const totalDur = Math.max(1, maxEndSec - minOffsetSec);
+
     els.renderVideoBtn.disabled = true;
     els.progressWrap.classList.add('active');
-    els.progressText.textContent = '書き出し中（プレビュー合成＋音声ミックス）...';
-    els.progressFill.style.width = '5%';
+    els.progressText.textContent = '実写動画を準備中...';
+    els.progressFill.style.width = '2%';
 
     const canvas = document.createElement('canvas');
     canvas.width = 960;
     canvas.height = 540;
     const cctx = canvas.getContext('2d');
 
-    const imgs = await Promise.all(state.tracks.slice(0, 4).map(t => new Promise(res => {
-      const img = new Image();
-      img.onload = () => res(img);
-      img.onerror = () => res(null);
-      img.src = t.thumbUrl;
+    const objectUrls = [];
+    const mediaList = await Promise.all(state.tracks.slice(0, 4).map(t => new Promise(res => {
+      if (t.file && t.file.type.startsWith('video/')) {
+        const url = URL.createObjectURL(t.file);
+        objectUrls.push(url);
+        const v = document.createElement('video');
+        v.src = url;
+        v.muted = true;
+        v.playsInline = true;
+        v.preload = 'auto';
+        const fallback = () => {
+          const img = new Image();
+          img.onload = () => res({ type: 'img', el: img, track: t, started: false });
+          img.onerror = () => res(null);
+          img.src = t.thumbUrl;
+        };
+        v.onloadeddata = () => res({ type: 'video', el: v, track: t, started: false });
+        v.onerror = fallback;
+        v.load();
+      } else {
+        const img = new Image();
+        img.onload = () => res({ type: 'img', el: img, track: t, started: false });
+        img.onerror = () => res(null);
+        img.src = t.thumbUrl;
+      }
     })));
+
+    // マイナスオフセット分の先頭シーク調整
+    mediaList.forEach(m => {
+      if (!m || m.type !== 'video') return;
+      const startAt = (m.track.offsetMs / 1000) - minOffsetSec;
+      if (startAt < 0) {
+        m.el.currentTime = Math.min(m.el.duration || 0, -startAt);
+      } else {
+        m.el.currentTime = 0;
+      }
+    });
 
     const dest = ctx.createMediaStreamDestination();
     const anySolo = state.tracks.some(t => t.solo);
@@ -1085,7 +1122,12 @@
       g.gain.value = t.volume;
       s.connect(g);
       g.connect(dest);
-      s.start(now + Math.max(0, t.offsetMs / 1000));
+      const startAt = (t.offsetMs / 1000) - minOffsetSec;
+      if (startAt >= 0) {
+        s.start(now + startAt, 0);
+      } else {
+        s.start(now, -startAt);
+      }
       srcs.push(s);
     });
 
@@ -1097,36 +1139,54 @@
     rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
     rec.onstop = () => {
       srcs.forEach(s => { try { s.stop(); } catch {} });
+      mediaList.forEach(m => { if (m && m.type === 'video') { m.el.pause(); m.el.src = ''; } });
+      objectUrls.forEach(u => URL.revokeObjectURL(u));
       const blob = new Blob(chunks, { type: mime });
       els.progressFill.style.width = '100%';
-      els.progressText.textContent = '書き出し完了！';
+      els.progressText.textContent = '実写動画の書き出し完了！';
       els.renderVideoBtn.disabled = false;
       triggerDownload(blob, 'hikitemita-4split.webm');
-      showToast('動画を書き出しました');
+      showToast('実写合成動画を書き出しました');
     };
 
+    els.progressText.textContent = '実写動画を合成＆録画中...（再生時間と同じだけかかります）';
     rec.start();
     const startTs = performance.now();
+
     const drawLoop = () => {
       const elapsed = (performance.now() - startTs) / 1000;
       cctx.fillStyle = '#09090d';
       cctx.fillRect(0, 0, 960, 540);
+
       for (let i = 0; i < 4; i++) {
         const x = (i % 2) * 480;
         const y = Math.floor(i / 2) * 270;
-        if (imgs[i]) cctx.drawImage(imgs[i], x + 4, y + 4, 472, 262);
-        const t = state.tracks[i];
-        if (t) {
-          cctx.fillStyle = 'rgba(0,0,0,0.65)';
-          cctx.fillRect(x + 12, y + 234, 240, 26);
-          cctx.fillStyle = '#fff';
-          cctx.font = 'bold 14px sans-serif';
-          cctx.fillText(t.name, x + 20, y + 252);
+        const m = mediaList[i];
+        if (!m) continue;
+
+        if (m.type === 'video') {
+          const startAt = (m.track.offsetMs / 1000) - minOffsetSec;
+          if (!m.started && elapsed >= Math.max(0, startAt)) {
+            m.started = true;
+            m.el.play().catch(() => {});
+          }
+          try {
+            cctx.drawImage(m.el, x + 4, y + 4, 472, 262);
+          } catch {}
+        } else {
+          cctx.drawImage(m.el, x + 4, y + 4, 472, 262);
         }
+
+        cctx.fillStyle = 'rgba(0,0,0,0.65)';
+        cctx.fillRect(x + 12, y + 234, 240, 26);
+        cctx.fillStyle = '#fff';
+        cctx.font = 'bold 14px sans-serif';
+        cctx.fillText(m.track.name, x + 20, y + 252);
       }
-      const pct = Math.min(99, Math.round((elapsed / dur) * 100));
+
+      const pct = Math.min(99, Math.round((elapsed / totalDur) * 100));
       els.progressFill.style.width = `${pct}%`;
-      if (elapsed < dur) {
+      if (elapsed < totalDur) {
         requestAnimationFrame(drawLoop);
       } else {
         rec.stop();
