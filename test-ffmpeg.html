@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="ja">
 <head>
@@ -91,6 +90,19 @@
     min-height: 44px;
     word-break: break-word;
   }
+  pre.log {
+    background: #09090d;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px;
+    font-size: 10px;
+    color: #98a8b8;
+    max-height: 150px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+    margin-top: 10px;
+  }
   audio { width: 100%; margin-top: 10px; }
   .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
 </style>
@@ -99,10 +111,10 @@
 
 <h1>
   SpiceBar ミックス再生テスト
-  <span class="badge">ffmpeg.wasm シングルスレッド</span>
+  <span class="badge">ログ表示・省メモリ版</span>
 </h1>
 <div class="hint">
-  iPhoneの複数動画同時再生制限を回避するため、再生前に裏側で1本のWAV音声に合成して鳴らします。
+  動画から音声だけを先に取り出して軽量化してから1本のWAV音声に合成します。
 </div>
 
 <div class="card">
@@ -114,19 +126,29 @@
   </div>
   <div id="status" class="status">まず動画または音声を2本以上追加してください。</div>
   <audio id="mixedAudio" controls playsinline style="display:none;"></audio>
+  <pre id="logBox" class="log">ここにFFmpegの実行ログが表示されます...</pre>
 </div>
 
 <div id="trackList"></div>
 
-<!-- シングルスレッド版 ffmpeg.wasm (0.11.x) -->
 <script src="https://unpkg.com/@ffmpeg/ffmpeg@0.11.6/dist/ffmpeg.min.js"></script>
 <script>
 (() => {
   const MAX_TRACKS = 4;
   const { createFFmpeg, fetchFile } = FFmpeg;
 
+  const logBox = document.getElementById('logBox');
+  const logs = [];
+  function addLog(msg) {
+    logs.push(msg);
+    if (logs.length > 40) logs.shift();
+    logBox.textContent = logs.join('\n');
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+
   const ffmpeg = createFFmpeg({
-    log: false,
+    log: true,
+    logger: ({ type, message }) => addLog(`[${type}] ${message}`),
     corePath: 'https://unpkg.com/@ffmpeg/core-st@0.11.1/dist/ffmpeg-core.js',
     mainName: 'main'
   });
@@ -149,6 +171,7 @@
 
   function setStatus(msg) {
     els.status.textContent = msg;
+    addLog(`>>> ${msg}`);
   }
 
   function renderTracks() {
@@ -158,7 +181,7 @@
       div.className = 'track';
       div.innerHTML = `
         <div class="track-top">
-          <div class="track-name">${idx + 1}. ${t.file.name}</div>
+          <div class="track-name">${idx + 1}. ${t.file.name} (${(t.file.size / 1024 / 1024).toFixed(1)} MB)</div>
           <button type="button" class="danger">削除</button>
         </div>
         <div class="controls">
@@ -186,7 +209,7 @@
 
   async function ensureFFmpeg() {
     if (state.ffmpegLoaded) return;
-    setStatus('FFmpegエンジンを読み込み中...（初回のみ10〜20秒ほどかかります）');
+    setStatus('FFmpegエンジンを読み込み中...（初回のみ10〜20秒ほど）');
     await ffmpeg.load();
     state.ffmpegLoaded = true;
   }
@@ -195,46 +218,46 @@
     if (!state.tracks.length) return;
     els.mixPlayBtn.disabled = true;
     els.stopBtn.disabled = true;
+    logs.length = 0;
 
     try {
       await ensureFFmpeg();
 
-      setStatus('動画・音声ファイルを処理用に準備中...');
-      const inNames = [];
+      const wavNames = [];
       for (let i = 0; i < state.tracks.length; i++) {
         const t = state.tracks[i];
         const ext = (t.file.name.split('.').pop() || 'mp4').toLowerCase();
         const inName = `in${i}.${ext}`;
-        inNames.push(inName);
+        const wavName = `a${i}.wav`;
+
+        setStatus(`${i + 1}本目から音声だけを抽出中...`);
         ffmpeg.FS('writeFile', inName, await fetchFile(t.file));
+
+        // 映像を破棄(-vn)してモノラル・22050Hzの軽量WAVにしてメモリを節約
+        await ffmpeg.run('-i', inName, '-vn', '-ac', '1', '-ar', '22050', '-y', wavName);
+
+        // 元の動画ファイルはすぐ削除してメモリを解放
+        try { ffmpeg.FS('unlink', inName); } catch {}
+        wavNames.push(wavName);
       }
 
-      setStatus('1本の音声にミックス中...（しばらくお待ちください）');
+      setStatus('取り出した音声を1本にミックス中...');
       const args = [];
-      inNames.forEach(name => {
-        args.push('-i', name);
-      });
+      wavNames.forEach(name => args.push('-i', name));
 
       const filters = state.tracks.map((t, i) => {
         const d = Math.max(0, Math.round(t.offsetMs));
-        return `[${i}:a]aresample=44100,aformat=channel_layouts=stereo,volume=${t.volume.toFixed(2)},adelay=${d}|${d}[a${i}]`;
+        return `[${i}:a]volume=${t.volume.toFixed(2)},adelay=${d}[m${i}]`;
       });
-      const amixInputs = state.tracks.map((_, i) => `[a${i}]`).join('');
+      const amixInputs = state.tracks.map((_, i) => `[m${i}]`).join('');
       const filterComplex = `${filters.join(';')};${amixInputs}amix=inputs=${state.tracks.length}:normalize=0[aout]`;
 
-      args.push(
-        '-filter_complex', filterComplex,
-        '-map', '[aout]',
-        '-ac', '2',
-        '-ar', '44100',
-        'mixed.wav'
-      );
-
+      args.push('-filter_complex', filterComplex, '-map', '[aout]', '-ac', '1', '-ar', '22050', '-y', 'mixed.wav');
       await ffmpeg.run(...args);
+
       const data = ffmpeg.FS('readFile', 'mixed.wav');
 
-      // 後片付け（メモリ解放）
-      inNames.forEach(name => { try { ffmpeg.FS('unlink', name); } catch {} });
+      wavNames.forEach(name => { try { ffmpeg.FS('unlink', name); } catch {} });
       try { ffmpeg.FS('unlink', 'mixed.wav'); } catch {}
 
       if (state.mixedUrl) URL.revokeObjectURL(state.mixedUrl);
@@ -244,7 +267,7 @@
       els.mixedAudio.src = state.mixedUrl;
       els.mixedAudio.style.display = 'block';
       els.stopBtn.disabled = false;
-      setStatus('ミックス完了！下のプレイヤー（または自動再生）で聴けます。');
+      setStatus('ミックス完了！下のプレイヤー（▶）で聴けます。');
       await els.mixedAudio.play().catch(() => {
         setStatus('ミックス完了！iPhoneの場合は下の再生ボタン（▶）をタップしてください。');
       });
