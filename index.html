@@ -54,7 +54,7 @@
     font-size: 10px;
     background: var(--panel-2);
     border: 1px solid var(--border);
-    color: var(--muted);
+    color: var(--success);
     padding: 2px 6px;
     border-radius: 999px;
   }
@@ -281,23 +281,11 @@
     border-radius: 6px;
     overflow: hidden;
     border: 1px solid rgba(255,255,255,0.2);
-    display: flex;
-    align-items: center;
-    justify-content: center;
   }
   .wave-bar canvas {
     display: block;
     width: 100%;
     height: 100%;
-  }
-  .fallback-label {
-    font-size: 11px;
-    font-weight: 600;
-    color: #fff;
-    padding: 4px 10px;
-    background: rgba(0,0,0,0.45);
-    border-radius: 4px;
-    white-space: nowrap;
   }
   .playhead {
     position: absolute;
@@ -317,6 +305,8 @@
     color: var(--muted);
     font-size: 13px;
     pointer-events: none;
+    padding: 0 12px;
+    text-align: center;
   }
   .modal-backdrop {
     position: fixed;
@@ -471,7 +461,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">iPhone同時再生対応</span>
+      <span class="badge">iPhone完全対応・4分割</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -531,6 +521,7 @@
 
 <div id="toast" class="toast"></div>
 
+<script src="https://unpkg.com/@ffmpeg/ffmpeg@0.11.6/dist/ffmpeg.min.js"></script>
 <script>
 (() => {
   const MAX_TRACKS = 4;
@@ -548,7 +539,6 @@
     currentSec: 0,
     rafId: null,
     activeSources: [],
-    activeFallbackTimers: [],
     pxPerSec: 80,
     nextId: 1
   };
@@ -656,10 +646,10 @@
     return c.toDataURL('image/jpeg', 0.82);
   }
 
-  function extractVideoMeta(file, fallbackName, color) {
+  function extractVideoThumb(file, fallbackName, color) {
     return new Promise((resolve) => {
       if (!file.type.startsWith('video/')) {
-        return resolve({ thumbUrl: makeFallbackThumb(fallbackName, color, '🎧'), duration: 0 });
+        return resolve(makeFallbackThumb(fallbackName, color, '🎧'));
       }
       const url = URL.createObjectURL(file);
       const video = document.createElement('video');
@@ -667,7 +657,6 @@
       video.playsInline = true;
       video.preload = 'metadata';
       let done = false;
-      let dur = 0;
       const finish = (dataUrl) => {
         if (done) return;
         done = true;
@@ -675,12 +664,11 @@
         video.src = '';
         video.load();
         URL.revokeObjectURL(url);
-        resolve({ thumbUrl: dataUrl, duration: dur });
+        resolve(dataUrl);
       };
-      const timer = setTimeout(() => finish(makeFallbackThumb(fallbackName, color, '🎬')), 4000);
+      const timer = setTimeout(() => finish(makeFallbackThumb(fallbackName, color, '🎬')), 3500);
       video.onloadedmetadata = () => {
-        if (Number.isFinite(video.duration)) dur = video.duration;
-        video.currentTime = Math.min(0.8, Math.max(0, (dur || 1) * 0.1));
+        video.currentTime = Math.min(0.8, Math.max(0, (video.duration || 1) * 0.1));
       };
       video.onseeked = () => {
         try {
@@ -715,57 +703,54 @@
     return peaks;
   }
 
-  // Web Audio API に動画要素を直接接続してiOSの同時再生制限を回避
-  function attachAudioElementToTrack(track, file) {
-    const ctx = ensureAudioCtx();
-    const url = URL.createObjectURL(file);
-    const v = document.createElement('video');
-    v.src = url;
-    v.playsInline = true;
-    v.preload = 'auto';
-    v.crossOrigin = 'anonymous';
-    v.style.display = 'none';
-    document.body.appendChild(v);
-
-    const gainNode = ctx.createGain();
-    gainNode.gain.value = track.volume;
-    gainNode.connect(ctx.destination);
-
-    let meSrc = null;
-    try {
-      meSrc = ctx.createMediaElementSource(v);
-      meSrc.connect(gainNode);
-    } catch (e) {
-      // 既に接続済みの場合は無視
+  // decodeAudioData失敗時に使うFFmpegハイブリッド抽出（毎回新インスタンスでexit(0)回避）
+  async function extractAudioViaFFmpeg(file, trackName) {
+    if (typeof FFmpeg === 'undefined') {
+      throw new Error('FFmpegライブラリが読み込まれていません');
     }
+    const { createFFmpeg, fetchFile } = FFmpeg;
+    const ffmpeg = createFFmpeg({
+      log: false,
+      corePath: 'https://unpkg.com/@ffmpeg/core-st@0.11.1/dist/ffmpeg-core.js',
+      mainName: 'main'
+    });
+    showToast(`「${trackName}」をiPhone互換モードで変換中...（10〜20秒ほどお待ちください）`, 8000);
+    await ffmpeg.load();
 
-    track.fallbackVideoUrl = url;
-    track.fallbackVideoEl = v;
-    track.fallbackGainNode = gainNode;
-    track.fallbackSourceNode = meSrc;
+    const ext = (file.name.split('.').pop() || 'mp4').toLowerCase();
+    const inName = `in.${ext}`;
+    const outName = `out.wav`;
+    ffmpeg.FS('writeFile', inName, await fetchFile(file));
+    await ffmpeg.run('-i', inName, '-vn', '-ac', '1', '-ar', '22050', '-y', outName);
+
+    const data = ffmpeg.FS('readFile', outName);
+    try { ffmpeg.FS('unlink', inName); } catch {}
+    try { ffmpeg.FS('unlink', outName); } catch {}
+
+    const ctx = ensureAudioCtx();
+    return await ctx.decodeAudioData(data.buffer.slice(0));
   }
 
-  function cleanupFallbackVideo(track) {
-    if (track.fallbackVideoEl) {
-      try {
-        track.fallbackVideoEl.pause();
-        track.fallbackVideoEl.src = '';
-        track.fallbackVideoEl.remove();
-      } catch {}
-      track.fallbackVideoEl = null;
+  async function decodeTrackFile(track, file) {
+    const ctx = ensureAudioCtx();
+    track.loading = true;
+    renderTracks();
+    try {
+      const ab = await file.arrayBuffer();
+      track.buffer = await ctx.decodeAudioData(ab.slice(0));
+    } catch (e) {
+      // iPhone Safari等でdecodeAudioDataに失敗したらFFmpeg.wasmで軽量WAVを抽出
+      track.buffer = await extractAudioViaFFmpeg(file, track.name);
     }
-    if (track.fallbackVideoUrl) {
-      try { URL.revokeObjectURL(track.fallbackVideoUrl); } catch {}
-      track.fallbackVideoUrl = null;
-    }
-    track.fallbackGainNode = null;
-    track.fallbackSourceNode = null;
+    track.duration = track.buffer.duration;
+    track.peaks = computePeaks(track.buffer, Math.min(800, Math.max(200, Math.floor(track.duration * 40))));
+    track.loading = false;
   }
 
   async function addFiles(fileList) {
     const files = Array.from(fileList || []);
     if (!files.length) return;
-    const ctx = ensureAudioCtx();
+    ensureAudioCtx();
     for (const file of files) {
       if (state.tracks.length >= MAX_TRACKS) {
         showToast('最大4人までです');
@@ -783,38 +768,23 @@
         thumbUrl: makeFallbackThumb(baseName, color, EMOJIS[idx % EMOJIS.length]),
         buffer: null,
         peaks: null,
-        fallbackVideoUrl: null,
-        fallbackVideoEl: null,
-        fallbackGainNode: null,
-        fallbackSourceNode: null,
         duration: 0,
         offsetMs: 0,
         volume: 0.9,
         muted: false,
-        solo: false
+        solo: false,
+        loading: true
       };
       state.tracks.push(track);
       syncSlots();
       renderTracks();
-
-      const meta = await extractVideoMeta(file, baseName, color);
-      track.thumbUrl = meta.thumbUrl;
-      if (meta.duration > 0) track.duration = meta.duration;
-
       try {
-        const ab = await file.arrayBuffer();
-        track.buffer = await ctx.decodeAudioData(ab.slice(0));
-        track.duration = track.buffer.duration;
-        track.peaks = computePeaks(track.buffer, Math.min(800, Math.max(200, Math.floor(track.duration * 40))));
+        track.thumbUrl = await extractVideoThumb(file, baseName, color);
+        await decodeTrackFile(track, file);
         showToast(`「${track.name}」を読み込みました`);
       } catch (e) {
-        if (file.type.startsWith('video/')) {
-          attachAudioElementToTrack(track, file);
-          if (!track.duration) track.duration = 10;
-          showToast(`「${track.name}」をiPhone同時再生モードで読み込みました`);
-        } else {
-          showToast(`「${track.name}」の音声解析に失敗しました`);
-        }
+        track.loading = false;
+        showToast(`「${track.name}」の音声解析に失敗しました: ${e.message || e}`);
       }
       renderTracks();
     }
@@ -838,15 +808,12 @@
       thumbUrl: makeFallbackThumb(name, color, EMOJIS[idx % EMOJIS.length]),
       buffer: null,
       peaks: null,
-      fallbackVideoUrl: null,
-      fallbackVideoEl: null,
-      fallbackGainNode: null,
-      fallbackSourceNode: null,
       duration: 0,
       offsetMs: 0,
       volume: 0.9,
       muted: false,
-      solo: false
+      solo: false,
+      loading: false
     });
     syncSlots();
     renderTracks();
@@ -855,8 +822,8 @@
   function getTotalDuration() {
     let max = 4;
     state.tracks.forEach(t => {
-      if (t.buffer || t.fallbackVideoEl) {
-        const end = Math.max(0, t.offsetMs / 1000) + (t.duration || 0);
+      if (t.buffer) {
+        const end = Math.max(0, t.offsetMs / 1000) + t.duration;
         if (end > max) max = end;
       }
     });
@@ -912,7 +879,6 @@
         track.name = e.target.value.trim() || track.name;
       });
       header.querySelector('.del-btn').addEventListener('click', () => {
-        cleanupFallbackVideo(track);
         state.tracks = state.tracks.filter(t => t.id !== track.id);
         syncSlots();
         renderTracks();
@@ -928,28 +894,17 @@
       header.querySelector('.replace-input').addEventListener('change', async (e) => {
         const f = e.target.files?.[0];
         if (!f) return;
-        cleanupFallbackVideo(track);
-        const ctx = ensureAudioCtx();
         track.fileName = f.name;
         track.file = f;
         track.buffer = null;
         track.peaks = null;
-        const meta = await extractVideoMeta(f, track.name, track.color);
-        track.thumbUrl = meta.thumbUrl;
-        if (meta.duration > 0) track.duration = meta.duration;
+        track.thumbUrl = await extractVideoThumb(f, track.name, track.color);
         try {
-          const ab = await f.arrayBuffer();
-          track.buffer = await ctx.decodeAudioData(ab.slice(0));
-          track.duration = track.buffer.duration;
-          track.peaks = computePeaks(track.buffer, Math.min(800, Math.max(200, Math.floor(track.duration * 40))));
-        } catch {
-          if (f.type.startsWith('video/')) {
-            attachAudioElementToTrack(track, f);
-            if (!track.duration) track.duration = 10;
-            showToast('iPhone同時再生モードで読み込みました');
-          } else {
-            showToast('音声デコードに失敗しました');
-          }
+          await decodeTrackFile(track, f);
+          showToast(`「${track.name}」を読み込みました`);
+        } catch (err) {
+          track.loading = false;
+          showToast('音声デコードに失敗しました');
         }
         renderTracks();
       });
@@ -964,9 +919,6 @@
       volSlider.addEventListener('input', (e) => {
         track.volume = Number(e.target.value);
         volText.textContent = `${Math.round(track.volume * 100)}%`;
-        if (track.fallbackGainNode) {
-          track.fallbackGainNode.gain.value = track.volume;
-        }
       });
 
       const waveArea = document.createElement('div');
@@ -980,35 +932,28 @@
       ph.style.left = `${state.currentSec * state.pxPerSec}px`;
       wrap.appendChild(ph);
 
-      if ((track.buffer && track.peaks) || track.fallbackVideoEl) {
+      if (track.buffer && track.peaks) {
         const bar = document.createElement('div');
         bar.className = 'wave-bar';
         const leftPx = (track.offsetMs / 1000) * state.pxPerSec;
-        const widthPx = Math.max(80, (track.duration || 4) * state.pxPerSec);
+        const widthPx = Math.max(24, track.duration * state.pxPerSec);
         bar.style.left = `${leftPx}px`;
         bar.style.width = `${widthPx}px`;
         bar.style.background = track.color + '28';
         bar.style.borderColor = track.color;
 
-        if (track.buffer && track.peaks) {
-          const cv = document.createElement('canvas');
-          cv.width = Math.max(100, Math.floor(widthPx));
-          cv.height = 94;
-          const ctx2 = cv.getContext('2d');
-          ctx2.fillStyle = track.color;
-          const peaks = track.peaks;
-          const step = cv.width / peaks.length;
-          for (let i = 0; i < peaks.length; i++) {
-            const h = Math.max(2, peaks[i] * (cv.height * 0.88));
-            ctx2.fillRect(i * step, (cv.height - h) / 2, Math.max(1, step - 0.5), h);
-          }
-          bar.appendChild(cv);
-        } else {
-          const lbl = document.createElement('span');
-          lbl.className = 'fallback-label';
-          lbl.textContent = 'iPhone同時再生モード（音出し・同期可）';
-          bar.appendChild(lbl);
+        const cv = document.createElement('canvas');
+        cv.width = Math.max(100, Math.floor(widthPx));
+        cv.height = 94;
+        const ctx2 = cv.getContext('2d');
+        ctx2.fillStyle = track.color;
+        const peaks = track.peaks;
+        const step = cv.width / peaks.length;
+        for (let i = 0; i < peaks.length; i++) {
+          const h = Math.max(2, peaks[i] * (cv.height * 0.88));
+          ctx2.fillRect(i * step, (cv.height - h) / 2, Math.max(1, step - 0.5), h);
         }
+        bar.appendChild(cv);
 
         let startX = 0;
         let startOff = 0;
@@ -1033,7 +978,9 @@
       } else {
         const msg = document.createElement('div');
         msg.className = 'file-assign';
-        msg.textContent = '左の「差替」から動画または音声を選択してください';
+        msg.textContent = track.loading
+          ? '音声を抽出・波形を生成中...（iPhoneの場合は10〜20秒ほど）'
+          : '左の「差替」から動画または音声を選択してください';
         wrap.appendChild(msg);
       }
 
@@ -1047,20 +994,13 @@
   function stopPlayback() {
     state.activeSources.forEach(s => { try { s.stop(); } catch {} });
     state.activeSources = [];
-    state.activeFallbackTimers.forEach(t => clearTimeout(t));
-    state.activeFallbackTimers = [];
-    state.tracks.forEach(t => {
-      if (t.fallbackVideoEl) {
-        try { t.fallbackVideoEl.pause(); } catch {}
-      }
-    });
     state.isPlaying = false;
     cancelAnimationFrame(state.rafId);
     els.playBtn.textContent = '▶ 再生';
   }
 
   function startPlayback() {
-    if (!state.tracks.some(t => t.buffer || t.fallbackVideoEl)) {
+    if (!state.tracks.some(t => t.buffer)) {
       showToast('再生する音源がありません');
       return;
     }
@@ -1074,42 +1014,25 @@
     state.playOffsetSec = state.currentSec;
 
     state.tracks.forEach(t => {
-      if (anySolo ? !t.solo : t.muted) {
-        if (t.fallbackGainNode) t.fallbackGainNode.gain.value = 0;
-        return;
-      }
+      if (!t.buffer) return;
+      if (anySolo ? !t.solo : t.muted) return;
+      const src = ctx.createBufferSource();
+      src.buffer = t.buffer;
+      const gain = ctx.createGain();
+      gain.gain.value = t.volume;
+      src.connect(gain);
+      gain.connect(ctx.destination);
+
       const trackStart = t.offsetMs / 1000;
       const diff = trackStart - state.playOffsetSec;
-
-      if (t.buffer) {
-        const src = ctx.createBufferSource();
-        src.buffer = t.buffer;
-        const gain = ctx.createGain();
-        gain.gain.value = t.volume;
-        src.connect(gain);
-        gain.connect(ctx.destination);
-        if (diff >= 0) {
-          src.start(now + diff, 0);
-        } else if (-diff < t.duration) {
-          src.start(now, -diff);
-        } else {
-          return;
-        }
-        state.activeSources.push(src);
-      } else if (t.fallbackVideoEl) {
-        const v = t.fallbackVideoEl;
-        if (t.fallbackGainNode) t.fallbackGainNode.gain.value = t.volume;
-        if (diff >= 0) {
-          v.currentTime = 0;
-          const timer = setTimeout(() => {
-            if (state.isPlaying) v.play().catch(() => {});
-          }, diff * 1000);
-          state.activeFallbackTimers.push(timer);
-        } else if (-diff < (t.duration || 999)) {
-          v.currentTime = -diff;
-          v.play().catch(() => {});
-        }
+      if (diff >= 0) {
+        src.start(now + diff, 0);
+      } else if (-diff < t.duration) {
+        src.start(now, -diff);
+      } else {
+        return;
       }
+      state.activeSources.push(src);
     });
 
     const totalDur = getTotalDuration();
@@ -1136,7 +1059,7 @@
 
   function buildFFmpegCommand() {
     const ordered = getOrderedTracks();
-    const activeEntries = ordered.map((t, slotIdx) => ({ t, slotIdx })).filter(x => x.t && (x.t.buffer || x.t.fallbackVideoEl || x.t.fileName !== '未読込'));
+    const activeEntries = ordered.map((t, slotIdx) => ({ t, slotIdx })).filter(x => x.t && (x.t.buffer || x.t.fileName !== '未読込'));
     if (!activeEntries.length) return '# メンバーを追加してください';
     const inputs = activeEntries.map(x => `-i "${x.t.fileName}"`).join(' ');
     const vFilters = activeEntries.map((x, i) => `[${i}:v]fps=30,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1[v${x.slotIdx}]`).join(';');
@@ -1239,7 +1162,7 @@
   }
 
   async function renderAndDownloadVideo() {
-    const playable = state.tracks.filter(t => t.buffer || t.fallbackVideoEl);
+    const playable = state.tracks.filter(t => t.buffer);
     if (!playable.length) {
       showToast('書き出す音源がありません');
       return;
@@ -1265,9 +1188,7 @@
     const mediaList = await Promise.all(state.slots.map(id => new Promise(res => {
       const t = id ? getTrackById(id) : null;
       if (!t) return res(null);
-      if (t.fallbackVideoEl) {
-        res({ type: 'video', el: t.fallbackVideoEl, track: t, started: false, isSharedFallback: true });
-      } else if (t.file && t.file.type.startsWith('video/')) {
+      if (t.file && t.file.type.startsWith('video/')) {
         const url = URL.createObjectURL(t.file);
         objectUrls.push(url);
         const v = document.createElement('video');
@@ -1281,7 +1202,7 @@
           img.onerror = () => res(null);
           img.src = t.thumbUrl;
         };
-        v.onloadeddata = () => res({ type: 'video', el: v, track: t, started: false, isSharedFallback: false });
+        v.onloadeddata = () => res({ type: 'video', el: v, track: t, started: false });
         v.onerror = fallback;
         v.load();
       } else {
@@ -1306,7 +1227,6 @@
     const anySolo = state.tracks.some(t => t.solo);
     const now = ctx.currentTime;
     const srcs = [];
-
     state.tracks.forEach(t => {
       if (!t.buffer) return;
       if (anySolo ? !t.solo : t.muted) return;
@@ -1323,19 +1243,6 @@
         s.start(now, -startAt);
       }
       srcs.push(s);
-    });
-
-    // フォールバック動画の音声ノードを書き出し先（dest）にも接続
-    mediaList.forEach(m => {
-      if (!m || !m.isSharedFallback || !m.track.fallbackGainNode) return;
-      if (anySolo ? !m.track.solo : m.track.muted) {
-        m.track.fallbackGainNode.gain.value = 0;
-      } else {
-        m.track.fallbackGainNode.gain.value = m.track.volume;
-      }
-      try {
-        m.track.fallbackGainNode.connect(dest);
-      } catch {}
     });
 
     const stream = canvas.captureStream(30);
@@ -1355,15 +1262,7 @@
     rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
     rec.onstop = () => {
       srcs.forEach(s => { try { s.stop(); } catch {} });
-      mediaList.forEach(m => {
-        if (!m || m.type !== 'video') return;
-        m.el.pause();
-        if (m.isSharedFallback && m.track.fallbackGainNode) {
-          try { m.track.fallbackGainNode.disconnect(dest); } catch {}
-        } else {
-          m.el.src = '';
-        }
-      });
+      mediaList.forEach(m => { if (m && m.type === 'video') { m.el.pause(); m.el.src = ''; } });
       objectUrls.forEach(u => URL.revokeObjectURL(u));
       const blob = new Blob(chunks, { type: actualMime });
       const filename = `spicebar-4split.${actualExt}`;
