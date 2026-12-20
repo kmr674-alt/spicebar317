@@ -1277,7 +1277,10 @@
     rec.start();
     const startTs = performance.now();
 
-    const drawLoop = () => {
+    // 映像の停止・コマ落ち対策：固定30fpsのタイマーで描画し、止まった動画は強制復帰させる
+    const fps = 30;
+    const frameMs = Math.round(1000 / fps);
+    const drawInterval = setInterval(() => {
       const elapsed = (performance.now() - startTs) / 1000;
       cctx.fillStyle = '#09090d';
       cctx.fillRect(0, 0, 960, 540);
@@ -1290,9 +1293,18 @@
 
         if (m.type === 'video') {
           const startAt = (m.track.offsetMs / 1000) - minOffsetSec;
-          if (!m.started && elapsed >= Math.max(0, startAt)) {
-            m.started = true;
-            m.el.play().catch(() => {});
+          const targetTime = elapsed - startAt;
+          if (targetTime >= 0 && targetTime <= (m.el.duration || 999)) {
+            if (!m.started) {
+              m.started = true;
+              m.el.play().catch(() => {});
+            } else if (m.el.paused && !m.el.ended) {
+              // 途中で止まった場合は再生を再開
+              m.el.play().catch(() => {});
+            } else if (Math.abs(m.el.currentTime - targetTime) > 0.35) {
+              // 映像が0.35秒以上ズレて止まりかけたら目標時刻へ強制ジャンプ
+              try { m.el.currentTime = targetTime; } catch {}
+            }
           }
           try {
             cctx.drawImage(m.el, x + 4, y + 4, 472, 262);
@@ -1304,13 +1316,11 @@
 
       const pct = Math.min(99, Math.round((elapsed / totalDur) * 100));
       els.progressFill.style.width = `${pct}%`;
-      if (elapsed < totalDur) {
-        requestAnimationFrame(drawLoop);
-      } else {
+      if (elapsed >= totalDur) {
+        clearInterval(drawInterval);
         rec.stop();
       }
-    };
-    drawLoop();
+    }, frameMs);
   }
 
   // Events
