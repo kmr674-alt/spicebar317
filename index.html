@@ -461,7 +461,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">iPhone完全対応・4分割</span>
+      <span class="badge">iPhone軽量書き出し版</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -703,7 +703,6 @@
     return peaks;
   }
 
-  // decodeAudioData失敗時に使うFFmpegハイブリッド抽出（毎回新インスタンスでexit(0)回避）
   async function extractAudioViaFFmpeg(file, trackName) {
     if (typeof FFmpeg === 'undefined') {
       throw new Error('FFmpegライブラリが読み込まれていません');
@@ -739,7 +738,6 @@
       const ab = await file.arrayBuffer();
       track.buffer = await ctx.decodeAudioData(ab.slice(0));
     } catch (e) {
-      // iPhone Safari等でdecodeAudioDataに失敗したらFFmpeg.wasmで軽量WAVを抽出
       track.buffer = await extractAudioViaFFmpeg(file, track.name);
     }
     track.duration = track.buffer.duration;
@@ -1179,9 +1177,10 @@
     els.progressText.textContent = '実写動画を準備中...';
     els.progressFill.style.width = '2%';
 
+    // iPhone安定化のため解像度を640x360に軽量化
     const canvas = document.createElement('canvas');
-    canvas.width = 960;
-    canvas.height = 540;
+    canvas.width = 640;
+    canvas.height = 360;
     const cctx = canvas.getContext('2d');
 
     const objectUrls = [];
@@ -1245,7 +1244,8 @@
       srcs.push(s);
     });
 
-    const stream = canvas.captureStream(30);
+    // iPhone安定化のためフレームレートを24fpsに軽量化
+    const stream = canvas.captureStream(24);
     dest.stream.getAudioTracks().forEach(tr => stream.addTrack(tr));
 
     const picked = pickRecorderMime();
@@ -1277,17 +1277,16 @@
     rec.start();
     const startTs = performance.now();
 
-    // 映像の停止・コマ落ち対策：固定30fpsのタイマーで描画し、止まった動画は強制復帰させる
-    const fps = 30;
+    const fps = 24;
     const frameMs = Math.round(1000 / fps);
     const drawInterval = setInterval(() => {
       const elapsed = (performance.now() - startTs) / 1000;
       cctx.fillStyle = '#09090d';
-      cctx.fillRect(0, 0, 960, 540);
+      cctx.fillRect(0, 0, 640, 360);
 
       for (let i = 0; i < 4; i++) {
-        const x = (i % 2) * 480;
-        const y = Math.floor(i / 2) * 270;
+        const x = (i % 2) * 320;
+        const y = Math.floor(i / 2) * 180;
         const m = mediaList[i];
         if (!m) continue;
 
@@ -1299,18 +1298,16 @@
               m.started = true;
               m.el.play().catch(() => {});
             } else if (m.el.paused && !m.el.ended) {
-              // 途中で止まった場合は再生を再開
               m.el.play().catch(() => {});
             } else if (Math.abs(m.el.currentTime - targetTime) > 0.35) {
-              // 映像が0.35秒以上ズレて止まりかけたら目標時刻へ強制ジャンプ
               try { m.el.currentTime = targetTime; } catch {}
             }
           }
           try {
-            cctx.drawImage(m.el, x + 4, y + 4, 472, 262);
+            cctx.drawImage(m.el, x + 2, y + 2, 316, 176);
           } catch {}
         } else {
-          cctx.drawImage(m.el, x + 4, y + 4, 472, 262);
+          cctx.drawImage(m.el, x + 2, y + 2, 316, 176);
         }
       }
 
