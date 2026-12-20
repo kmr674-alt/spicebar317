@@ -469,7 +469,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">HD画質・自動追従対応</span>
+      <span class="badge">HD画質・リアルタイム同期</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -547,6 +547,7 @@
     currentSec: 0,
     rafId: null,
     activeSources: [],
+    activeNodes: {},
     pxPerSec: 40,
     nextId: 1
   };
@@ -848,6 +849,12 @@
     });
   }
 
+  // 再生中のまま現在位置から音を再同期させる（オフセット変更のリアルタイム反映）
+  function resyncPlaybackIfPlaying() {
+    if (!state.isPlaying) return;
+    startPlayback();
+  }
+
   function renderTracks() {
     const prevScroll = document.querySelector('.wave-area')?.scrollLeft || 0;
     els.emptyState.style.display = state.tracks.length ? 'none' : 'block';
@@ -902,18 +909,22 @@
         state.tracks = state.tracks.filter(t => t.id !== track.id);
         syncSlots();
         renderTracks();
+        resyncPlaybackIfPlaying();
       });
       header.querySelector('.mute-btn').addEventListener('click', () => {
         track.muted = !track.muted;
         renderTracks();
+        resyncPlaybackIfPlaying();
       });
       header.querySelector('.solo-btn').addEventListener('click', () => {
         track.solo = !track.solo;
         renderTracks();
+        resyncPlaybackIfPlaying();
       });
       header.querySelector('.reset-zero-btn').addEventListener('click', () => {
         track.offsetMs = 0;
         renderTracks();
+        resyncPlaybackIfPlaying();
         showToast(`「${track.name}」を 0 ms に戻しました`, 1800);
       });
       header.querySelector('.replace-input').addEventListener('change', async (e) => {
@@ -932,11 +943,13 @@
           showToast('音声デコードに失敗しました');
         }
         renderTracks();
+        resyncPlaybackIfPlaying();
       });
       header.querySelectorAll('.nudge-row button').forEach(btn => {
         btn.addEventListener('click', () => {
           track.offsetMs += Number(btn.dataset.d);
           renderTracks();
+          resyncPlaybackIfPlaying();
         });
       });
       const volSlider = header.querySelector('.vol-row input');
@@ -944,6 +957,10 @@
       volSlider.addEventListener('input', (e) => {
         track.volume = Number(e.target.value);
         volText.textContent = `${Math.round(track.volume * 100)}%`;
+        const node = state.activeNodes[track.id];
+        if (node && node.gain) {
+          node.gain.gain.value = track.volume;
+        }
       });
 
       const waveArea = document.createElement('div');
@@ -1001,7 +1018,11 @@
           header.querySelector('.offset-readout').textContent = `${track.offsetMs >= 0 ? '+' : ''}${track.offsetMs} ms`;
         });
         bar.addEventListener('pointerup', (e) => {
-          if (bar.hasPointerCapture(e.pointerId)) bar.releasePointerCapture(e.pointerId);
+          if (bar.hasPointerCapture(e.pointerId)) {
+            bar.releasePointerCapture(e.pointerId);
+            // ドラッグして指を離した瞬間に、再生中の音も新しい位置へ即座に反映
+            resyncPlaybackIfPlaying();
+          }
         });
 
         wrap.appendChild(bar);
@@ -1026,6 +1047,7 @@
   function stopPlayback() {
     state.activeSources.forEach(s => { try { s.stop(); } catch {} });
     state.activeSources = [];
+    state.activeNodes = {};
     state.isPlaying = false;
     cancelAnimationFrame(state.rafId);
     els.playBtn.textContent = '▶ 再生';
@@ -1065,6 +1087,7 @@
         return;
       }
       state.activeSources.push(src);
+      state.activeNodes[t.id] = { src, gain };
     });
 
     const totalDur = getTotalDuration();
@@ -1082,7 +1105,6 @@
         ph.style.left = `${px}px`;
       });
 
-      // DAW風オートスクロール：赤いラインが画面中央付近をキープするように追従
       const firstWaveArea = document.querySelector('.wave-area');
       if (firstWaveArea && state.isPlaying) {
         const halfW = firstWaveArea.clientWidth * 0.5;
