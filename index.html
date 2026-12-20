@@ -358,29 +358,18 @@
     object-fit: cover;
     display: block;
   }
-  .grid-pos-badge {
-    position: absolute;
-    left: 6px;
-    top: 6px;
-    background: rgba(0,0,0,0.72);
-    color: #fff;
-    font-size: 10px;
-    font-weight: 700;
-    padding: 2px 6px;
-    border-radius: 4px;
-    z-index: 2;
-  }
   .grid-select {
     position: absolute;
     right: 6px;
     top: 6px;
-    padding: 3px 6px;
+    padding: 3px 8px;
     font-size: 11px;
     background: rgba(27,27,34,0.92);
     border: 1px solid var(--accent);
     color: #fff;
     border-radius: 5px;
     z-index: 2;
+    text-align: center;
   }
   .grid-label {
     position: absolute;
@@ -506,7 +495,7 @@
       <span>書き出し・配置変更</span>
       <button type="button" id="closeExportBtn" class="danger">閉じる</button>
     </h2>
-    <div class="grid-hint">各枠の右上にあるプルダウンで、好きな場所（左上・右上・左下・右下）に入れ替えできます。</div>
+    <div class="grid-hint">各枠の右上にある「移動」から、移動先（左上・右上・左下・右下）を選んで入れ替えできます。</div>
     <div id="gridPreview" class="grid-preview"></div>
     <div class="export-actions">
       <button type="button" id="renderVideoBtn" class="success">▶ この配置で実写動画を書き出し＆保存</button>
@@ -602,10 +591,8 @@
   }
 
   function syncSlots() {
-    // Remove deleted tracks
     const validIds = new Set(state.tracks.map(t => t.id));
     state.slots = state.slots.map(id => (id && validIds.has(id)) ? id : null);
-    // Assign unassigned tracks to empty slots
     state.tracks.forEach(t => {
       if (!state.slots.includes(t.id)) {
         const emptyIdx = state.slots.indexOf(null);
@@ -1051,11 +1038,6 @@
       cell.className = 'grid-cell';
       const t = state.slots[i] ? getTrackById(state.slots[i]) : null;
 
-      const badge = document.createElement('div');
-      badge.className = 'grid-pos-badge';
-      badge.textContent = SLOT_NAMES[i];
-      cell.appendChild(badge);
-
       if (t) {
         const img = document.createElement('img');
         img.src = t.thumbUrl;
@@ -1069,17 +1051,27 @@
 
         const sel = document.createElement('select');
         sel.className = 'grid-select';
-        sel.setAttribute('aria-label', `${t.name}の配置先`);
+        sel.setAttribute('aria-label', `${t.name}の移動先`);
+
+        const placeholder = document.createElement('option');
+        placeholder.value = '';
+        placeholder.textContent = '移動';
+        placeholder.selected = true;
+        placeholder.disabled = true;
+        placeholder.hidden = true;
+        sel.appendChild(placeholder);
+
         SLOT_NAMES.forEach((sn, targetIdx) => {
+          if (targetIdx === i) return;
           const opt = document.createElement('option');
           opt.value = targetIdx;
           opt.textContent = sn;
-          if (targetIdx === i) opt.selected = true;
           sel.appendChild(opt);
         });
+
         sel.addEventListener('change', (e) => {
           const targetIdx = Number(e.target.value);
-          if (targetIdx === i) return;
+          if (Number.isNaN(targetIdx) || targetIdx === i) return;
           const temp = state.slots[targetIdx];
           state.slots[targetIdx] = state.slots[i];
           state.slots[i] = temp;
@@ -1089,7 +1081,7 @@
         cell.appendChild(sel);
       } else {
         const empty = document.createElement('span');
-        empty.textContent = `空き枠`;
+        empty.textContent = '空き枠';
         cell.appendChild(empty);
       }
       els.gridPreview.appendChild(cell);
