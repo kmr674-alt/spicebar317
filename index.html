@@ -157,7 +157,7 @@
   }
   .track {
     display: grid;
-    grid-template-columns: 280px 1fr;
+    grid-template-columns: 290px 1fr;
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 12px;
@@ -232,6 +232,14 @@
     border-color: var(--warn);
     color: #111;
   }
+  .reset-zero-btn {
+    padding: 4px 8px;
+    font-size: 11px;
+    border-radius: 6px;
+    background: #2a2a38;
+    border-color: #45455a;
+    color: #cbd5e1;
+  }
   .offset-readout {
     font-family: ui-monospace, monospace;
     font-size: 12px;
@@ -248,7 +256,7 @@
     padding: 5px 4px;
     font-size: 11px;
     font-family: ui-monospace, monospace;
-    min-width: 38px;
+    min-width: 36px;
   }
   .vol-row {
     display: flex;
@@ -461,7 +469,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">HD画質・iPhone完全対応</span>
+      <span class="badge">HD画質・自動追従対応</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -477,7 +485,7 @@
     <div class="timecode" id="timecode">00:00.000</div>
     <div class="zoom-wrap">
       <span>波形拡大</span>
-      <input type="range" id="zoomSlider" min="20" max="200" value="80">
+      <input type="range" id="zoomSlider" min="4" max="400" value="40">
     </div>
   </div>
 </div>
@@ -539,9 +547,11 @@
     currentSec: 0,
     rafId: null,
     activeSources: [],
-    pxPerSec: 80,
+    pxPerSec: 40,
     nextId: 1
   };
+
+  let isSyncingScroll = false;
 
   const els = {
     mediaInput: document.getElementById('mediaInput'),
@@ -828,10 +838,21 @@
     return max;
   }
 
+  function scrollAllWaveAreas(targetLeft) {
+    isSyncingScroll = true;
+    document.querySelectorAll('.wave-area').forEach(wa => {
+      wa.scrollLeft = targetLeft;
+    });
+    requestAnimationFrame(() => {
+      isSyncingScroll = false;
+    });
+  }
+
   function renderTracks() {
+    const prevScroll = document.querySelector('.wave-area')?.scrollLeft || 0;
     els.emptyState.style.display = state.tracks.length ? 'none' : 'block';
     els.tracks.innerHTML = '';
-    const totalDur = getTotalDuration() + 1;
+    const totalDur = getTotalDuration() + 2;
     const totalW = Math.max(600, Math.ceil(totalDur * state.pxPerSec));
 
     state.tracks.forEach(track => {
@@ -856,6 +877,7 @@
             差替
             <input type="file" class="sr-only replace-input" accept="video/*,audio/*">
           </label>
+          <button type="button" class="reset-zero-btn" title="ゼロ位置に戻す">0に戻す</button>
           <span class="offset-readout">${track.offsetMs >= 0 ? '+' : ''}${Math.round(track.offsetMs)} ms</span>
         </div>
         <div class="nudge-row">
@@ -889,6 +911,11 @@
         track.solo = !track.solo;
         renderTracks();
       });
+      header.querySelector('.reset-zero-btn').addEventListener('click', () => {
+        track.offsetMs = 0;
+        renderTracks();
+        showToast(`「${track.name}」を 0 ms に戻しました`, 1800);
+      });
       header.querySelector('.replace-input').addEventListener('change', async (e) => {
         const f = e.target.files?.[0];
         if (!f) return;
@@ -921,6 +948,11 @@
 
       const waveArea = document.createElement('div');
       waveArea.className = 'wave-area';
+      waveArea.addEventListener('scroll', () => {
+        if (isSyncingScroll) return;
+        scrollAllWaveAreas(waveArea.scrollLeft);
+      }, { passive: true });
+
       const wrap = document.createElement('div');
       wrap.className = 'wave-canvas-wrap';
       wrap.style.width = `${totalW}px`;
@@ -934,14 +966,14 @@
         const bar = document.createElement('div');
         bar.className = 'wave-bar';
         const leftPx = (track.offsetMs / 1000) * state.pxPerSec;
-        const widthPx = Math.max(24, track.duration * state.pxPerSec);
+        const widthPx = Math.max(16, track.duration * state.pxPerSec);
         bar.style.left = `${leftPx}px`;
         bar.style.width = `${widthPx}px`;
         bar.style.background = track.color + '28';
         bar.style.borderColor = track.color;
 
         const cv = document.createElement('canvas');
-        cv.width = Math.max(100, Math.floor(widthPx));
+        cv.width = Math.max(80, Math.floor(widthPx));
         cv.height = 94;
         const ctx2 = cv.getContext('2d');
         ctx2.fillStyle = track.color;
@@ -987,6 +1019,8 @@
       row.appendChild(waveArea);
       els.tracks.appendChild(row);
     });
+
+    if (prevScroll > 0) scrollAllWaveAreas(prevScroll);
   }
 
   function stopPlayback() {
@@ -1040,11 +1074,24 @@
       if (state.currentSec >= totalDur) {
         state.currentSec = 0;
         stopPlayback();
+        scrollAllWaveAreas(0);
       }
       els.timecode.textContent = formatTime(state.currentSec);
+      const px = state.currentSec * state.pxPerSec;
       document.querySelectorAll('.playhead').forEach(ph => {
-        ph.style.left = `${state.currentSec * state.pxPerSec}px`;
+        ph.style.left = `${px}px`;
       });
+
+      // DAW風オートスクロール：赤いラインが画面中央付近をキープするように追従
+      const firstWaveArea = document.querySelector('.wave-area');
+      if (firstWaveArea && state.isPlaying) {
+        const halfW = firstWaveArea.clientWidth * 0.5;
+        const targetScroll = Math.max(0, px - halfW);
+        if (px > halfW || firstWaveArea.scrollLeft > 0) {
+          scrollAllWaveAreas(targetScroll);
+        }
+      }
+
       state.rafId = requestAnimationFrame(tick);
     };
     state.rafId = requestAnimationFrame(tick);
@@ -1177,13 +1224,11 @@
     els.progressText.textContent = '実写動画を準備中...';
     els.progressFill.style.width = '2%';
 
-    // HD画質（1280x720）
     const canvas = document.createElement('canvas');
     canvas.width = 1280;
     canvas.height = 720;
     const cctx = canvas.getContext('2d');
 
-    // iOS Safariの省電力停止を防ぐため、再生中の<video>をDOM内に極小サイズで配置
     const hiddenContainer = document.createElement('div');
     hiddenContainer.style.cssText = 'position:fixed;left:-9999px;bottom:0;width:4px;height:4px;opacity:0.01;pointer-events:none;overflow:hidden;';
     document.body.appendChild(hiddenContainer);
@@ -1344,6 +1389,7 @@
     state.currentSec = 0;
     els.timecode.textContent = formatTime(0);
     document.querySelectorAll('.playhead').forEach(ph => ph.style.left = '0px');
+    scrollAllWaveAreas(0);
   });
   els.zoomSlider.addEventListener('input', (e) => {
     state.pxPerSec = Number(e.target.value);
