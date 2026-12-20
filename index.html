@@ -481,7 +481,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">HD画質・自動再開対応</span>
+      <span class="badge">HD画質・滑らかズーム</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -497,7 +497,7 @@
     <div class="timecode" id="timecode">00:00.000</div>
     <div class="zoom-wrap">
       <span>波形拡大</span>
-      <input type="range" id="zoomSlider" min="4" max="400" value="40">
+      <input type="range" id="zoomSlider" min="0" max="100" step="0.5" value="50">
     </div>
   </div>
 </div>
@@ -563,6 +563,13 @@
     pxPerSec: 40,
     nextId: 1
   };
+
+  // スライダー(0〜100)を人間の感覚に合った滑らかな倍率(4〜400)に変換
+  function sliderToPxPerSec(val) {
+    const min = 4;
+    const max = 400;
+    return min * Math.pow(max / min, val / 100);
+  }
 
   let isSyncingScroll = false;
   let resumeTimer = null;
@@ -1456,7 +1463,7 @@
     scrollAllWaveAreas(0);
   });
   els.zoomSlider.addEventListener('input', (e) => {
-    state.pxPerSec = Number(e.target.value);
+    state.pxPerSec = sliderToPxPerSec(Number(e.target.value));
     renderTracks();
   });
   els.renderVideoBtn.addEventListener('click', renderAndDownloadVideo);
