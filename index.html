@@ -481,7 +481,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">HD画質・書出安定化</span>
+      <span class="badge">HD画質・音声復帰対策済</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -606,7 +606,7 @@
   }
 
   function ensureAudioCtx() {
-    if (!state.audioCtx) {
+    if (!state.audioCtx || state.audioCtx.state === 'closed') {
       const AC = window.AudioContext || window.webkitAudioContext;
       state.audioCtx = new AC();
     }
@@ -615,6 +615,15 @@
     }
     return state.audioCtx;
   }
+
+  // 音声エンジンがスリープした時の自動復帰（画面タッチ／クリック時）
+  ['pointerdown', 'keydown'].forEach(ev => {
+    window.addEventListener(ev, () => {
+      if (state.audioCtx && state.audioCtx.state === 'suspended') {
+        state.audioCtx.resume().catch(() => {});
+      }
+    }, { passive: true });
+  });
 
   function formatTime(sec) {
     const s = Math.max(0, sec);
@@ -1118,12 +1127,20 @@
     els.playBtn.textContent = '▶ 再生';
   }
 
-  function startPlayback() {
+  async function startPlayback() {
     if (!state.tracks.some(t => t.buffer)) {
       showToast('再生する音源がありません');
       return;
     }
     const ctx = ensureAudioCtx();
+    // ブラウザの音声エンジンがスリープ中なら確実に復帰を待つ
+    if (ctx.state === 'suspended') {
+      try {
+        await ctx.resume();
+      } catch (e) {
+        console.warn('AudioContext resume failed:', e);
+      }
+    }
     stopPlayback();
     state.isPlaying = true;
     els.playBtn.textContent = '⏸ 一時停止';
@@ -1302,6 +1319,9 @@
     stopPlayback();
     syncSlots();
     const ctx = ensureAudioCtx();
+    if (ctx.state === 'suspended') {
+      try { await ctx.resume(); } catch {}
+    }
     const minOffsetSec = Math.min(0, ...state.tracks.map(t => t.offsetMs / 1000));
     const maxEndSec = Math.max(...state.tracks.map(t => (t.offsetMs / 1000) + (t.duration || 0)));
     const totalDur = Math.max(1, maxEndSec - minOffsetSec);
@@ -1316,7 +1336,6 @@
     canvas.height = 720;
     const cctx = canvas.getContext('2d');
 
-    // 画面の隅に配置してブラウザの省電力間引きを防ぐ
     const hiddenContainer = document.createElement('div');
     hiddenContainer.style.cssText = 'position:fixed;right:0;bottom:0;width:4px;height:4px;opacity:0.01;pointer-events:none;overflow:hidden;z-index:-1;';
     document.body.appendChild(hiddenContainer);
@@ -1446,7 +1465,6 @@
             } else if (m.el.paused && !m.el.ended) {
               m.el.play().catch(() => {});
             } else if (Math.abs(m.el.currentTime - targetTime) > 1.0) {
-              // シーク判定を 0.25秒 → 1.0秒 に緩和してコマ落ちを防止
               try { m.el.currentTime = targetTime; } catch {}
             }
           }
