@@ -1225,12 +1225,6 @@
         } else {
           cctx.drawImage(m.el, x + 4, y + 4, 472, 262);
         }
-
-        cctx.fillStyle = 'rgba(0,0,0,0.65)';
-        cctx.fillRect(x + 12, y + 234, 240, 26);
-        cctx.fillStyle = '#fff';
-        cctx.font = 'bold 14px sans-serif';
-        cctx.fillText(m.track.name, x + 20, y + 252);
       }
 
       const pct = Math.min(99, Math.round((elapsed / totalDur) * 100));
