@@ -29,7 +29,7 @@
     margin: 0 auto;
   }
   h1 { font-size: 18px; margin: 0 0 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .badge { font-size: 11px; background: var(--panel-2); border: 1px solid var(--border); color: var(--warn); padding: 2px 8px; border-radius: 999px; }
+  .badge { font-size: 11px; background: var(--panel-2); border: 1px solid var(--border); color: var(--success); padding: 2px 8px; border-radius: 999px; }
   .card {
     background: var(--panel);
     border: 1px solid var(--border);
@@ -103,7 +103,6 @@
     word-break: break-all;
     margin-top: 10px;
   }
-  audio { width: 100%; margin-top: 10px; }
   .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
 </style>
 </head>
@@ -111,22 +110,21 @@
 
 <h1>
   SpiceBar ミックス再生テスト
-  <span class="badge">ログ表示・省メモリ版</span>
+  <span class="badge">exit(0)回避・ハイブリッド版</span>
 </h1>
 <div class="hint">
-  動画から音声だけを先に取り出して軽量化してから1本のWAV音声に合成します。
+  FFmpegで1本ずつ軽量WAVを取り出し、Web Audio APIで全トラックを同時再生します。
 </div>
 
 <div class="card">
   <div class="row">
     <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
     <label for="mediaInput" class="btn primary">＋ 動画/音声を追加（最大4本）</label>
-    <button type="button" id="mixPlayBtn" class="success" disabled>▶ ミックスして再生</button>
+    <button type="button" id="mixPlayBtn" class="success" disabled>▶ 抽出＆同時再生</button>
     <button type="button" id="stopBtn" disabled>■ 停止</button>
   </div>
   <div id="status" class="status">まず動画または音声を2本以上追加してください。</div>
-  <audio id="mixedAudio" controls playsinline style="display:none;"></audio>
-  <pre id="logBox" class="log">ここにFFmpegの実行ログが表示されます...</pre>
+  <pre id="logBox" class="log">ここに実行ログが表示されます...</pre>
 </div>
 
 <div id="trackList"></div>
@@ -146,18 +144,11 @@
     logBox.scrollTop = logBox.scrollHeight;
   }
 
-  const ffmpeg = createFFmpeg({
-    log: true,
-    logger: ({ type, message }) => addLog(`[${type}] ${message}`),
-    corePath: 'https://unpkg.com/@ffmpeg/core-st@0.11.1/dist/ffmpeg-core.js',
-    mainName: 'main'
-  });
-
   const state = {
     tracks: [],
     nextId: 1,
-    ffmpegLoaded: false,
-    mixedUrl: null
+    audioCtx: null,
+    activeSources: []
   };
 
   const els = {
@@ -165,13 +156,23 @@
     mixPlayBtn: document.getElementById('mixPlayBtn'),
     stopBtn: document.getElementById('stopBtn'),
     status: document.getElementById('status'),
-    mixedAudio: document.getElementById('mixedAudio'),
     trackList: document.getElementById('trackList')
   };
 
   function setStatus(msg) {
     els.status.textContent = msg;
     addLog(`>>> ${msg}`);
+  }
+
+  function ensureAudioCtx() {
+    if (!state.audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      state.audioCtx = new AC();
+    }
+    if (state.audioCtx.state === 'suspended') {
+      state.audioCtx.resume().catch(() => {});
+    }
+    return state.audioCtx;
   }
 
   function renderTracks() {
@@ -181,7 +182,7 @@
       div.className = 'track';
       div.innerHTML = `
         <div class="track-top">
-          <div class="track-name">${idx + 1}. ${t.file.name} (${(t.file.size / 1024 / 1024).toFixed(1)} MB)</div>
+          <div class="track-name">${idx + 1}. ${t.file.name} (${(t.file.size / 1024 / 1024).toFixed(1)} MB) ${t.buffer ? '✅準備済' : ''}</div>
           <button type="button" class="danger">削除</button>
         </div>
         <div class="controls">
@@ -207,70 +208,68 @@
     els.mixPlayBtn.disabled = state.tracks.length === 0;
   }
 
-  async function ensureFFmpeg() {
-    if (state.ffmpegLoaded) return;
-    setStatus('FFmpegエンジンを読み込み中...（初回のみ10〜20秒ほど）');
+  // 毎回新しいインスタンスを使うことで exit(0) を回避
+  async function extractAudioToBuffer(file, idx) {
+    const ctx = ensureAudioCtx();
+    const ffmpeg = createFFmpeg({
+      log: false,
+      corePath: 'https://unpkg.com/@ffmpeg/core-st@0.11.1/dist/ffmpeg-core.js',
+      mainName: 'main'
+    });
+    setStatus(`${idx + 1}本目のFFmpegエンジンを準備中...`);
     await ffmpeg.load();
-    state.ffmpegLoaded = true;
+
+    const ext = (file.name.split('.').pop() || 'mp4').toLowerCase();
+    const inName = `in.${ext}`;
+    const outName = `out.wav`;
+
+    setStatus(`${idx + 1}本目から軽量WAVを抽出中...`);
+    ffmpeg.FS('writeFile', inName, await fetchFile(file));
+    await ffmpeg.run('-i', inName, '-vn', '-ac', '1', '-ar', '22050', '-y', outName);
+
+    const data = ffmpeg.FS('readFile', outName);
+    try { ffmpeg.FS('unlink', inName); } catch {}
+    try { ffmpeg.FS('unlink', outName); } catch {}
+
+    const audioBuffer = await ctx.decodeAudioData(data.buffer.slice(0));
+    return audioBuffer;
   }
 
-  async function mixAndPlay() {
+  function stopPlayback() {
+    state.activeSources.forEach(s => { try { s.stop(); } catch {} });
+    state.activeSources = [];
+  }
+
+  async function extractAndPlay() {
     if (!state.tracks.length) return;
+    stopPlayback();
     els.mixPlayBtn.disabled = true;
     els.stopBtn.disabled = true;
-    logs.length = 0;
+    const ctx = ensureAudioCtx();
 
     try {
-      await ensureFFmpeg();
-
-      const wavNames = [];
       for (let i = 0; i < state.tracks.length; i++) {
         const t = state.tracks[i];
-        const ext = (t.file.name.split('.').pop() || 'mp4').toLowerCase();
-        const inName = `in${i}.${ext}`;
-        const wavName = `a${i}.wav`;
-
-        setStatus(`${i + 1}本目から音声だけを抽出中...`);
-        ffmpeg.FS('writeFile', inName, await fetchFile(t.file));
-
-        // 映像を破棄(-vn)してモノラル・22050Hzの軽量WAVにしてメモリを節約
-        await ffmpeg.run('-i', inName, '-vn', '-ac', '1', '-ar', '22050', '-y', wavName);
-
-        // 元の動画ファイルはすぐ削除してメモリを解放
-        try { ffmpeg.FS('unlink', inName); } catch {}
-        wavNames.push(wavName);
+        if (!t.buffer) {
+          t.buffer = await extractAudioToBuffer(t.file, i);
+          renderTracks();
+        }
       }
 
-      setStatus('取り出した音声を1本にミックス中...');
-      const args = [];
-      wavNames.forEach(name => args.push('-i', name));
-
-      const filters = state.tracks.map((t, i) => {
-        const d = Math.max(0, Math.round(t.offsetMs));
-        return `[${i}:a]volume=${t.volume.toFixed(2)},adelay=${d}[m${i}]`;
+      setStatus('すべての音声の準備完了！同時再生しています...');
+      const now = ctx.currentTime + 0.05;
+      state.tracks.forEach(t => {
+        if (!t.buffer) return;
+        const src = ctx.createBufferSource();
+        src.buffer = t.buffer;
+        const gain = ctx.createGain();
+        gain.gain.value = t.volume;
+        src.connect(gain);
+        gain.connect(ctx.destination);
+        src.start(now + (t.offsetMs / 1000));
+        state.activeSources.push(src);
       });
-      const amixInputs = state.tracks.map((_, i) => `[m${i}]`).join('');
-      const filterComplex = `${filters.join(';')};${amixInputs}amix=inputs=${state.tracks.length}:normalize=0[aout]`;
-
-      args.push('-filter_complex', filterComplex, '-map', '[aout]', '-ac', '1', '-ar', '22050', '-y', 'mixed.wav');
-      await ffmpeg.run(...args);
-
-      const data = ffmpeg.FS('readFile', 'mixed.wav');
-
-      wavNames.forEach(name => { try { ffmpeg.FS('unlink', name); } catch {} });
-      try { ffmpeg.FS('unlink', 'mixed.wav'); } catch {}
-
-      if (state.mixedUrl) URL.revokeObjectURL(state.mixedUrl);
-      const blob = new Blob([data.buffer], { type: 'audio/wav' });
-      state.mixedUrl = URL.createObjectURL(blob);
-
-      els.mixedAudio.src = state.mixedUrl;
-      els.mixedAudio.style.display = 'block';
       els.stopBtn.disabled = false;
-      setStatus('ミックス完了！下のプレイヤー（▶）で聴けます。');
-      await els.mixedAudio.play().catch(() => {
-        setStatus('ミックス完了！iPhoneの場合は下の再生ボタン（▶）をタップしてください。');
-      });
     } catch (err) {
       console.error(err);
       setStatus(`エラーが発生しました: ${err.message || err}`);
@@ -286,19 +285,20 @@
       state.tracks.push({
         id: state.nextId++,
         file,
+        buffer: null,
         offsetMs: 0,
         volume: 0.9
       });
     }
     e.target.value = '';
     renderTracks();
-    setStatus(`${state.tracks.length}本読み込み済み。「▶ ミックスして再生」を押してください。`);
+    setStatus(`${state.tracks.length}本読み込み済み。「▶ 抽出＆同時再生」を押してください。`);
   });
 
-  els.mixPlayBtn.addEventListener('click', mixAndPlay);
+  els.mixPlayBtn.addEventListener('click', extractAndPlay);
   els.stopBtn.addEventListener('click', () => {
-    els.mixedAudio.pause();
-    els.mixedAudio.currentTime = 0;
+    stopPlayback();
+    setStatus('停止しました。もう一度再生する場合は「▶ 抽出＆同時再生」を押してください（2回目は一瞬で鳴ります）。');
   });
 })();
 </script>
