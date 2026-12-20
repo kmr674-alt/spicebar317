@@ -471,7 +471,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">MP4優先・MOV対応</span>
+      <span class="badge">iPhone同時再生対応</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -548,7 +548,7 @@
     currentSec: 0,
     rafId: null,
     activeSources: [],
-    activeFallbackVideos: [],
+    activeFallbackTimers: [],
     pxPerSec: 80,
     nextId: 1
   };
@@ -715,6 +715,53 @@
     return peaks;
   }
 
+  // Web Audio API に動画要素を直接接続してiOSの同時再生制限を回避
+  function attachAudioElementToTrack(track, file) {
+    const ctx = ensureAudioCtx();
+    const url = URL.createObjectURL(file);
+    const v = document.createElement('video');
+    v.src = url;
+    v.playsInline = true;
+    v.preload = 'auto';
+    v.crossOrigin = 'anonymous';
+    v.style.display = 'none';
+    document.body.appendChild(v);
+
+    const gainNode = ctx.createGain();
+    gainNode.gain.value = track.volume;
+    gainNode.connect(ctx.destination);
+
+    let meSrc = null;
+    try {
+      meSrc = ctx.createMediaElementSource(v);
+      meSrc.connect(gainNode);
+    } catch (e) {
+      // 既に接続済みの場合は無視
+    }
+
+    track.fallbackVideoUrl = url;
+    track.fallbackVideoEl = v;
+    track.fallbackGainNode = gainNode;
+    track.fallbackSourceNode = meSrc;
+  }
+
+  function cleanupFallbackVideo(track) {
+    if (track.fallbackVideoEl) {
+      try {
+        track.fallbackVideoEl.pause();
+        track.fallbackVideoEl.src = '';
+        track.fallbackVideoEl.remove();
+      } catch {}
+      track.fallbackVideoEl = null;
+    }
+    if (track.fallbackVideoUrl) {
+      try { URL.revokeObjectURL(track.fallbackVideoUrl); } catch {}
+      track.fallbackVideoUrl = null;
+    }
+    track.fallbackGainNode = null;
+    track.fallbackSourceNode = null;
+  }
+
   async function addFiles(fileList) {
     const files = Array.from(fileList || []);
     if (!files.length) return;
@@ -737,6 +784,9 @@
         buffer: null,
         peaks: null,
         fallbackVideoUrl: null,
+        fallbackVideoEl: null,
+        fallbackGainNode: null,
+        fallbackSourceNode: null,
         duration: 0,
         offsetMs: 0,
         volume: 0.9,
@@ -759,9 +809,9 @@
         showToast(`「${track.name}」を読み込みました`);
       } catch (e) {
         if (file.type.startsWith('video/')) {
-          track.fallbackVideoUrl = URL.createObjectURL(file);
+          attachAudioElementToTrack(track, file);
           if (!track.duration) track.duration = 10;
-          showToast(`「${track.name}」は直接再生モード（MOV互換）で読み込みました`);
+          showToast(`「${track.name}」をiPhone同時再生モードで読み込みました`);
         } else {
           showToast(`「${track.name}」の音声解析に失敗しました`);
         }
@@ -789,6 +839,9 @@
       buffer: null,
       peaks: null,
       fallbackVideoUrl: null,
+      fallbackVideoEl: null,
+      fallbackGainNode: null,
+      fallbackSourceNode: null,
       duration: 0,
       offsetMs: 0,
       volume: 0.9,
@@ -802,7 +855,7 @@
   function getTotalDuration() {
     let max = 4;
     state.tracks.forEach(t => {
-      if (t.buffer || t.fallbackVideoUrl) {
+      if (t.buffer || t.fallbackVideoEl) {
         const end = Math.max(0, t.offsetMs / 1000) + (t.duration || 0);
         if (end > max) max = end;
       }
@@ -859,7 +912,7 @@
         track.name = e.target.value.trim() || track.name;
       });
       header.querySelector('.del-btn').addEventListener('click', () => {
-        if (track.fallbackVideoUrl) URL.revokeObjectURL(track.fallbackVideoUrl);
+        cleanupFallbackVideo(track);
         state.tracks = state.tracks.filter(t => t.id !== track.id);
         syncSlots();
         renderTracks();
@@ -875,10 +928,7 @@
       header.querySelector('.replace-input').addEventListener('change', async (e) => {
         const f = e.target.files?.[0];
         if (!f) return;
-        if (track.fallbackVideoUrl) {
-          URL.revokeObjectURL(track.fallbackVideoUrl);
-          track.fallbackVideoUrl = null;
-        }
+        cleanupFallbackVideo(track);
         const ctx = ensureAudioCtx();
         track.fileName = f.name;
         track.file = f;
@@ -894,9 +944,9 @@
           track.peaks = computePeaks(track.buffer, Math.min(800, Math.max(200, Math.floor(track.duration * 40))));
         } catch {
           if (f.type.startsWith('video/')) {
-            track.fallbackVideoUrl = URL.createObjectURL(f);
+            attachAudioElementToTrack(track, f);
             if (!track.duration) track.duration = 10;
-            showToast('直接再生モード（MOV互換）で読み込みました');
+            showToast('iPhone同時再生モードで読み込みました');
           } else {
             showToast('音声デコードに失敗しました');
           }
@@ -914,6 +964,9 @@
       volSlider.addEventListener('input', (e) => {
         track.volume = Number(e.target.value);
         volText.textContent = `${Math.round(track.volume * 100)}%`;
+        if (track.fallbackGainNode) {
+          track.fallbackGainNode.gain.value = track.volume;
+        }
       });
 
       const waveArea = document.createElement('div');
@@ -927,7 +980,7 @@
       ph.style.left = `${state.currentSec * state.pxPerSec}px`;
       wrap.appendChild(ph);
 
-      if ((track.buffer && track.peaks) || track.fallbackVideoUrl) {
+      if ((track.buffer && track.peaks) || track.fallbackVideoEl) {
         const bar = document.createElement('div');
         bar.className = 'wave-bar';
         const leftPx = (track.offsetMs / 1000) * state.pxPerSec;
@@ -953,7 +1006,7 @@
         } else {
           const lbl = document.createElement('span');
           lbl.className = 'fallback-label';
-          lbl.textContent = 'MOV直接再生モード（音出し・同期可）';
+          lbl.textContent = 'iPhone同時再生モード（音出し・同期可）';
           bar.appendChild(lbl);
         }
 
@@ -994,21 +1047,20 @@
   function stopPlayback() {
     state.activeSources.forEach(s => { try { s.stop(); } catch {} });
     state.activeSources = [];
-    state.activeFallbackVideos.forEach(item => {
-      try {
-        clearTimeout(item.timer);
-        item.v.pause();
-        item.v.src = '';
-      } catch {}
+    state.activeFallbackTimers.forEach(t => clearTimeout(t));
+    state.activeFallbackTimers = [];
+    state.tracks.forEach(t => {
+      if (t.fallbackVideoEl) {
+        try { t.fallbackVideoEl.pause(); } catch {}
+      }
     });
-    state.activeFallbackVideos = [];
     state.isPlaying = false;
     cancelAnimationFrame(state.rafId);
     els.playBtn.textContent = '▶ 再生';
   }
 
   function startPlayback() {
-    if (!state.tracks.some(t => t.buffer || t.fallbackVideoUrl)) {
+    if (!state.tracks.some(t => t.buffer || t.fallbackVideoEl)) {
       showToast('再生する音源がありません');
       return;
     }
@@ -1022,7 +1074,10 @@
     state.playOffsetSec = state.currentSec;
 
     state.tracks.forEach(t => {
-      if (anySolo ? !t.solo : t.muted) return;
+      if (anySolo ? !t.solo : t.muted) {
+        if (t.fallbackGainNode) t.fallbackGainNode.gain.value = 0;
+        return;
+      }
       const trackStart = t.offsetMs / 1000;
       const diff = trackStart - state.playOffsetSec;
 
@@ -1041,22 +1096,19 @@
           return;
         }
         state.activeSources.push(src);
-      } else if (t.fallbackVideoUrl) {
-        const v = document.createElement('video');
-        v.src = t.fallbackVideoUrl;
-        v.playsInline = true;
-        v.volume = Math.min(1, Math.max(0, t.volume));
-        let timer = null;
+      } else if (t.fallbackVideoEl) {
+        const v = t.fallbackVideoEl;
+        if (t.fallbackGainNode) t.fallbackGainNode.gain.value = t.volume;
         if (diff >= 0) {
           v.currentTime = 0;
-          timer = setTimeout(() => { if (state.isPlaying) v.play().catch(() => {}); }, diff * 1000);
+          const timer = setTimeout(() => {
+            if (state.isPlaying) v.play().catch(() => {});
+          }, diff * 1000);
+          state.activeFallbackTimers.push(timer);
         } else if (-diff < (t.duration || 999)) {
           v.currentTime = -diff;
           v.play().catch(() => {});
-        } else {
-          return;
         }
-        state.activeFallbackVideos.push({ v, timer });
       }
     });
 
@@ -1084,7 +1136,7 @@
 
   function buildFFmpegCommand() {
     const ordered = getOrderedTracks();
-    const activeEntries = ordered.map((t, slotIdx) => ({ t, slotIdx })).filter(x => x.t && (x.t.buffer || x.t.fallbackVideoUrl || x.t.fileName !== '未読込'));
+    const activeEntries = ordered.map((t, slotIdx) => ({ t, slotIdx })).filter(x => x.t && (x.t.buffer || x.t.fallbackVideoEl || x.t.fileName !== '未読込'));
     if (!activeEntries.length) return '# メンバーを追加してください';
     const inputs = activeEntries.map(x => `-i "${x.t.fileName}"`).join(' ');
     const vFilters = activeEntries.map((x, i) => `[${i}:v]fps=30,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1[v${x.slotIdx}]`).join(';');
@@ -1187,7 +1239,7 @@
   }
 
   async function renderAndDownloadVideo() {
-    const playable = state.tracks.filter(t => t.buffer || t.fallbackVideoUrl);
+    const playable = state.tracks.filter(t => t.buffer || t.fallbackVideoEl);
     if (!playable.length) {
       showToast('書き出す音源がありません');
       return;
@@ -1213,12 +1265,14 @@
     const mediaList = await Promise.all(state.slots.map(id => new Promise(res => {
       const t = id ? getTrackById(id) : null;
       if (!t) return res(null);
-      if (t.file && t.file.type.startsWith('video/')) {
+      if (t.fallbackVideoEl) {
+        res({ type: 'video', el: t.fallbackVideoEl, track: t, started: false, isSharedFallback: true });
+      } else if (t.file && t.file.type.startsWith('video/')) {
         const url = URL.createObjectURL(t.file);
         objectUrls.push(url);
         const v = document.createElement('video');
         v.src = url;
-        v.muted = !t.fallbackVideoUrl ? true : false;
+        v.muted = true;
         v.playsInline = true;
         v.preload = 'auto';
         const fallback = () => {
@@ -1227,7 +1281,7 @@
           img.onerror = () => res(null);
           img.src = t.thumbUrl;
         };
-        v.onloadeddata = () => res({ type: 'video', el: v, track: t, started: false });
+        v.onloadeddata = () => res({ type: 'video', el: v, track: t, started: false, isSharedFallback: false });
         v.onerror = fallback;
         v.load();
       } else {
@@ -1253,7 +1307,6 @@
     const now = ctx.currentTime;
     const srcs = [];
 
-    // 通常のAudioBufferトラックを接続
     state.tracks.forEach(t => {
       if (!t.buffer) return;
       if (anySolo ? !t.solo : t.muted) return;
@@ -1272,19 +1325,16 @@
       srcs.push(s);
     });
 
-    // フォールバックMOVトラックの音声をMediaElementSourceとして接続
+    // フォールバック動画の音声ノードを書き出し先（dest）にも接続
     mediaList.forEach(m => {
-      if (!m || m.type !== 'video' || !m.track.fallbackVideoUrl) return;
+      if (!m || !m.isSharedFallback || !m.track.fallbackGainNode) return;
       if (anySolo ? !m.track.solo : m.track.muted) {
-        m.el.muted = true;
-        return;
+        m.track.fallbackGainNode.gain.value = 0;
+      } else {
+        m.track.fallbackGainNode.gain.value = m.track.volume;
       }
       try {
-        const meSrc = ctx.createMediaElementSource(m.el);
-        const g = ctx.createGain();
-        g.gain.value = m.track.volume;
-        meSrc.connect(g);
-        g.connect(dest);
+        m.track.fallbackGainNode.connect(dest);
       } catch {}
     });
 
@@ -1305,7 +1355,15 @@
     rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
     rec.onstop = () => {
       srcs.forEach(s => { try { s.stop(); } catch {} });
-      mediaList.forEach(m => { if (m && m.type === 'video') { m.el.pause(); m.el.src = ''; } });
+      mediaList.forEach(m => {
+        if (!m || m.type !== 'video') return;
+        m.el.pause();
+        if (m.isSharedFallback && m.track.fallbackGainNode) {
+          try { m.track.fallbackGainNode.disconnect(dest); } catch {}
+        } else {
+          m.el.src = '';
+        }
+      });
       objectUrls.forEach(u => URL.revokeObjectURL(u));
       const blob = new Blob(chunks, { type: actualMime });
       const filename = `spicebar-4split.${actualExt}`;
