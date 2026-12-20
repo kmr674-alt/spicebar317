@@ -481,7 +481,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">HD画質・Macサムネ対応</span>
+      <span class="badge">HD画質・書出安定化</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -564,7 +564,6 @@
     nextId: 1
   };
 
-  // スライダー(0〜100)を人間の感覚に合った滑らかな倍率(4〜400)に変換
   function sliderToPxPerSec(val) {
     const min = 4;
     const max = 400;
@@ -711,7 +710,6 @@
           const ctx = c.getContext('2d');
           ctx.drawImage(video, 0, 0, 320, 180);
 
-          // 取得した画像が「真っ黒」かどうかを判定する
           const data = ctx.getImageData(0, 0, 320, 180).data;
           let sum = 0;
           for (let i = 0; i < data.length; i += 400) {
@@ -720,7 +718,6 @@
           const avgBrightness = sum / (data.length / 400) / 3;
 
           if (avgBrightness < 5 && video.currentTime < (video.duration || 5) - 1) {
-            // 真っ黒なら1秒進めて撮り直す
             video.currentTime = Math.min((video.duration || 5) * 0.5, video.currentTime + 1.0);
             return;
           }
@@ -735,7 +732,6 @@
       };
 
       video.onseeked = () => {
-        // Mac Safari/Chrome対策: 描画フレームが準備されるまでわずかに待つ
         if (video.readyState >= 2) {
           setTimeout(captureFrame, 120);
         } else {
@@ -1320,8 +1316,9 @@
     canvas.height = 720;
     const cctx = canvas.getContext('2d');
 
+    // 画面の隅に配置してブラウザの省電力間引きを防ぐ
     const hiddenContainer = document.createElement('div');
-    hiddenContainer.style.cssText = 'position:fixed;left:-9999px;bottom:0;width:4px;height:4px;opacity:0.01;pointer-events:none;overflow:hidden;';
+    hiddenContainer.style.cssText = 'position:fixed;right:0;bottom:0;width:4px;height:4px;opacity:0.01;pointer-events:none;overflow:hidden;z-index:-1;';
     document.body.appendChild(hiddenContainer);
 
     const objectUrls = [];
@@ -1448,7 +1445,8 @@
               m.el.play().catch(() => {});
             } else if (m.el.paused && !m.el.ended) {
               m.el.play().catch(() => {});
-            } else if (Math.abs(m.el.currentTime - targetTime) > 0.25) {
+            } else if (Math.abs(m.el.currentTime - targetTime) > 1.0) {
+              // シーク判定を 0.25秒 → 1.0秒 に緩和してコマ落ちを防止
               try { m.el.currentTime = targetTime; } catch {}
             }
           }
