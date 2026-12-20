@@ -128,36 +128,36 @@
     min-width: 96px;
     text-align: center;
   }
-  .zoom-wrap {
+  .seek-wrap, .zoom-wrap {
     display: flex;
     align-items: center;
     gap: 8px;
     font-size: 12px;
     color: var(--muted);
-    flex: 1 1 200px;
+  }
+  .seek-wrap {
+    flex: 2 1 220px;
     min-width: 180px;
   }
-  .zoom-wrap span {
+  .zoom-wrap {
+    flex: 1 1 180px;
+    min-width: 160px;
+  }
+  .seek-wrap span, .zoom-wrap span {
     white-space: nowrap;
     flex-shrink: 0;
   }
-  .zoom-wrap input[type="range"] {
+  .seek-wrap input[type="range"], .zoom-wrap input[type="range"] {
     flex: 1;
-    min-width: 120px;
+    min-width: 110px;
     height: 28px;
     cursor: pointer;
-    accent-color: var(--accent);
   }
-  .offset-input {
-    width: 72px;
-    padding: 5px 6px;
-    border-radius: 6px;
-    border: 1px solid var(--border);
-    background: #0c0c10;
-    color: var(--text);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12px;
-    text-align: right;
+  .seek-wrap input[type="range"] {
+    accent-color: #ff4d4f;
+  }
+  .zoom-wrap input[type="range"] {
+    accent-color: var(--accent);
   }
   main {
     padding: 14px 16px 80px;
@@ -328,9 +328,8 @@
     overflow-y: hidden;
     user-select: none;
     touch-action: pan-y;
-    cursor: grab;
+    cursor: pointer;
   }
-  .wave-area:active { cursor: grabbing; }
   .wave-canvas-wrap {
     position: relative;
     height: 100%;
@@ -571,7 +570,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">HD画質・前後カット対応</span>
+      <span class="badge">HD画質・前後カット＆シーク対応</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -585,9 +584,9 @@
     <button type="button" id="playBtn" class="primary">▶ 再生</button>
     <button type="button" id="stopBtn">■ 停止</button>
     <div class="timecode" id="timecode">00:00.000</div>
-    <div class="zoom-wrap" style="flex: 0 1 160px; min-width: 148px;">
-      <span>バー補正(ms)</span>
-      <input type="number" id="playheadOffsetInput" class="offset-input" value="0" step="10" aria-label="バー補正ミリ秒">
+    <div class="seek-wrap">
+      <span>再生位置</span>
+      <input type="range" id="seekSlider" min="0" max="4" step="0.01" value="0" aria-label="再生位置シーク">
     </div>
     <div class="zoom-wrap">
       <span>波形拡大</span>
@@ -676,7 +675,7 @@
     playBtn: document.getElementById('playBtn'),
     stopBtn: document.getElementById('stopBtn'),
     timecode: document.getElementById('timecode'),
-    playheadOffsetInput: document.getElementById('playheadOffsetInput'),
+    seekSlider: document.getElementById('seekSlider'),
     zoomSlider: document.getElementById('zoomSlider'),
     emptyState: document.getElementById('emptyState'),
     tracks: document.getElementById('tracks'),
@@ -736,6 +735,27 @@
     const timelineStartSec = (track.offsetMs / 1000) + clipStartSec;
     const timelineEndSec = timelineStartSec + clipDurSec;
     return { durMs, startMs, endMs, clipStartSec, clipDurSec, timelineStartSec, timelineEndSec };
+  }
+
+  function updatePlayheadUI(sec) {
+    const clamped = Math.max(0, sec);
+    els.timecode.textContent = formatTime(clamped);
+    els.seekSlider.max = String(getTotalDuration());
+    els.seekSlider.value = String(Math.min(clamped, getTotalDuration()));
+    const px = clamped * state.pxPerSec;
+    document.querySelectorAll('.playhead').forEach(ph => {
+      ph.style.left = `${px}px`;
+    });
+  }
+
+  function seekTo(sec, restartIfPlaying = true) {
+    const total = getTotalDuration();
+    const wasPlaying = state.isPlaying;
+    state.currentSec = Math.max(0, Math.min(total, sec));
+    updatePlayheadUI(state.currentSec);
+    if (wasPlaying && restartIfPlaying) {
+      restartPlaybackIfPlaying(30);
+    }
   }
 
   function pickRecorderMime() {
@@ -1032,6 +1052,7 @@
     els.tracks.innerHTML = '';
     const totalDur = getTotalDuration() + 2;
     const totalW = Math.max(600, Math.ceil(totalDur * state.pxPerSec));
+    els.seekSlider.max = String(getTotalDuration());
 
     state.tracks.forEach(track => {
       const bounds = getTrimBounds(track);
@@ -1141,9 +1162,7 @@
       header.querySelector('.trim-start-btn').addEventListener('click', () => {
         if (!track.buffer) return;
         const b = getTrimBounds(track);
-        const manualOffsetSec = (Number(els.playheadOffsetInput?.value) || 0) / 1000;
-        const playSec = Math.max(0, state.currentSec + manualOffsetSec);
-        const relMs = (playSec * 1000) - track.offsetMs;
+        const relMs = (state.currentSec * 1000) - track.offsetMs;
         if (relMs <= 0 || relMs >= b.durMs - b.endMs - MIN_CLIP_MS) {
           showToast('赤いバーを波形の有効範囲内に置いてください', 2000);
           return;
@@ -1158,9 +1177,7 @@
       header.querySelector('.trim-end-btn').addEventListener('click', () => {
         if (!track.buffer) return;
         const b = getTrimBounds(track);
-        const manualOffsetSec = (Number(els.playheadOffsetInput?.value) || 0) / 1000;
-        const playSec = Math.max(0, state.currentSec + manualOffsetSec);
-        const relMs = (playSec * 1000) - track.offsetMs;
+        const relMs = (state.currentSec * 1000) - track.offsetMs;
         if (relMs >= b.durMs || relMs <= b.startMs + MIN_CLIP_MS) {
           showToast('赤いバーを波形の有効範囲内に置いてください', 2000);
           return;
@@ -1202,11 +1219,18 @@
       wrap.className = 'wave-canvas-wrap';
       wrap.style.width = `${totalW}px`;
 
+      // 波形エリアの空きスペースをタップ/クリックして再生位置を移動（シーク）
+      wrap.addEventListener('click', (e) => {
+        if (e.target.closest('.wave-bar') || e.target.closest('.trim-handle')) return;
+        const rect = wrap.getBoundingClientRect();
+        const clickX = e.clientX - rect.left;
+        const sec = Math.max(0, clickX / state.pxPerSec);
+        seekTo(sec, true);
+      });
+
       const ph = document.createElement('div');
       ph.className = 'playhead';
-      const manualOffsetSec = (Number(els.playheadOffsetInput?.value) || 0) / 1000;
-      const visualSec = Math.max(0, state.currentSec + manualOffsetSec);
-      ph.style.left = `${visualSec * state.pxPerSec}px`;
+      ph.style.left = `${state.currentSec * state.pxPerSec}px`;
       wrap.appendChild(ph);
 
       if (track.buffer && track.peaks) {
@@ -1452,7 +1476,6 @@
     const tick = () => {
       if (!state.isPlaying) return;
       const latency = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
-      const manualOffsetSec = (Number(els.playheadOffsetInput?.value) || 0) / 1000;
       const rawElapsed = ctx.currentTime - state.playStartCtxTime;
       state.currentSec = state.playOffsetSec + Math.max(0, rawElapsed - latency);
       if (state.currentSec >= totalDur) {
@@ -1460,15 +1483,11 @@
         stopPlayback();
         scrollAllWaveAreas(0);
       }
-      const visualSec = Math.max(0, state.currentSec + manualOffsetSec);
-      els.timecode.textContent = formatTime(visualSec);
-      const px = visualSec * state.pxPerSec;
-      document.querySelectorAll('.playhead').forEach(ph => {
-        ph.style.left = `${px}px`;
-      });
+      updatePlayheadUI(state.currentSec);
 
       const firstWaveArea = document.querySelector('.wave-area');
       if (firstWaveArea && state.isPlaying) {
+        const px = state.currentSec * state.pxPerSec;
         const halfW = firstWaveArea.clientWidth * 0.5;
         const targetScroll = Math.max(0, px - halfW);
         if (px > halfW || firstWaveArea.scrollLeft > 0) {
@@ -1799,17 +1818,18 @@
     clearTimeout(resumeTimer);
     stopPlayback();
     state.currentSec = 0;
-    const manualOffsetSec = (Number(els.playheadOffsetInput?.value) || 0) / 1000;
-    const visualSec = Math.max(0, manualOffsetSec);
-    els.timecode.textContent = formatTime(visualSec);
-    document.querySelectorAll('.playhead').forEach(ph => ph.style.left = `${visualSec * state.pxPerSec}px`);
+    updatePlayheadUI(0);
     scrollAllWaveAreas(0);
   });
-  els.playheadOffsetInput.addEventListener('input', () => {
-    const manualOffsetSec = (Number(els.playheadOffsetInput?.value) || 0) / 1000;
-    const visualSec = Math.max(0, state.currentSec + manualOffsetSec);
-    els.timecode.textContent = formatTime(visualSec);
-    document.querySelectorAll('.playhead').forEach(ph => ph.style.left = `${visualSec * state.pxPerSec}px`);
+  els.seekSlider.addEventListener('input', (e) => {
+    const val = Number(e.target.value);
+    seekTo(val, true);
+    const firstWaveArea = document.querySelector('.wave-area');
+    if (firstWaveArea) {
+      const px = val * state.pxPerSec;
+      const halfW = firstWaveArea.clientWidth * 0.5;
+      scrollAllWaveAreas(Math.max(0, px - halfW));
+    }
   });
   els.zoomSlider.addEventListener('input', (e) => {
     state.pxPerSec = sliderToPxPerSec(Number(e.target.value));
