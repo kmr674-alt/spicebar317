@@ -131,10 +131,22 @@
   .zoom-wrap {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 10px;
     font-size: 12px;
     color: var(--muted);
-    margin-left: auto;
+    flex: 1 1 240px;
+    min-width: 200px;
+  }
+  .zoom-wrap span {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .zoom-wrap input[type="range"] {
+    flex: 1;
+    min-width: 150px;
+    height: 28px;
+    cursor: pointer;
+    accent-color: var(--accent);
   }
   main {
     padding: 14px 16px 80px;
@@ -469,7 +481,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">HD画質・リアルタイム同期</span>
+      <span class="badge">HD画質・自動再開対応</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -553,6 +565,7 @@
   };
 
   let isSyncingScroll = false;
+  let resumeTimer = null;
 
   const els = {
     mediaInput: document.getElementById('mediaInput'),
@@ -849,10 +862,14 @@
     });
   }
 
-  // 再生中のまま現在位置から音を再同期させる（オフセット変更のリアルタイム反映）
-  function resyncPlaybackIfPlaying() {
+  // 一瞬停止してから完全にリセットして再開する（確実に移動後のタイミングで鳴らす）
+  function restartPlaybackIfPlaying(delayMs = 40) {
     if (!state.isPlaying) return;
-    startPlayback();
+    clearTimeout(resumeTimer);
+    stopPlayback();
+    resumeTimer = setTimeout(() => {
+      startPlayback();
+    }, delayMs);
   }
 
   function renderTracks() {
@@ -906,25 +923,26 @@
         track.name = e.target.value.trim() || track.name;
       });
       header.querySelector('.del-btn').addEventListener('click', () => {
+        const wasPlaying = state.isPlaying;
         state.tracks = state.tracks.filter(t => t.id !== track.id);
         syncSlots();
         renderTracks();
-        resyncPlaybackIfPlaying();
+        if (wasPlaying) restartPlaybackIfPlaying();
       });
       header.querySelector('.mute-btn').addEventListener('click', () => {
         track.muted = !track.muted;
         renderTracks();
-        resyncPlaybackIfPlaying();
+        restartPlaybackIfPlaying();
       });
       header.querySelector('.solo-btn').addEventListener('click', () => {
         track.solo = !track.solo;
         renderTracks();
-        resyncPlaybackIfPlaying();
+        restartPlaybackIfPlaying();
       });
       header.querySelector('.reset-zero-btn').addEventListener('click', () => {
         track.offsetMs = 0;
         renderTracks();
-        resyncPlaybackIfPlaying();
+        restartPlaybackIfPlaying();
         showToast(`「${track.name}」を 0 ms に戻しました`, 1800);
       });
       header.querySelector('.replace-input').addEventListener('change', async (e) => {
@@ -943,13 +961,13 @@
           showToast('音声デコードに失敗しました');
         }
         renderTracks();
-        resyncPlaybackIfPlaying();
+        restartPlaybackIfPlaying();
       });
       header.querySelectorAll('.nudge-row button').forEach(btn => {
         btn.addEventListener('click', () => {
           track.offsetMs += Number(btn.dataset.d);
           renderTracks();
-          resyncPlaybackIfPlaying();
+          restartPlaybackIfPlaying();
         });
       });
       const volSlider = header.querySelector('.vol-row input');
@@ -1004,9 +1022,17 @@
 
         let startX = 0;
         let startOff = 0;
+        let wasPlayingBeforeDrag = false;
+
         bar.addEventListener('pointerdown', (e) => {
           startX = e.clientX;
           startOff = track.offsetMs;
+          // ドラッグ開始時に再生中なら一時停止して記憶
+          wasPlayingBeforeDrag = state.isPlaying;
+          if (wasPlayingBeforeDrag) {
+            clearTimeout(resumeTimer);
+            stopPlayback();
+          }
           bar.setPointerCapture(e.pointerId);
           e.stopPropagation();
         });
@@ -1017,13 +1043,21 @@
           bar.style.left = `${(track.offsetMs / 1000) * state.pxPerSec}px`;
           header.querySelector('.offset-readout').textContent = `${track.offsetMs >= 0 ? '+' : ''}${track.offsetMs} ms`;
         });
-        bar.addEventListener('pointerup', (e) => {
+        const endDrag = (e) => {
           if (bar.hasPointerCapture(e.pointerId)) {
             bar.releasePointerCapture(e.pointerId);
-            // ドラッグして指を離した瞬間に、再生中の音も新しい位置へ即座に反映
-            resyncPlaybackIfPlaying();
           }
-        });
+          // 指を離した瞬間に、ドラッグ前が再生中なら自動再開
+          if (wasPlayingBeforeDrag) {
+            wasPlayingBeforeDrag = false;
+            clearTimeout(resumeTimer);
+            resumeTimer = setTimeout(() => {
+              startPlayback();
+            }, 40);
+          }
+        };
+        bar.addEventListener('pointerup', endDrag);
+        bar.addEventListener('pointercancel', endDrag);
 
         wrap.appendChild(bar);
       } else {
@@ -1405,8 +1439,16 @@
   els.addBlankBtn.addEventListener('click', addBlankTrack);
   els.openExportBtn.addEventListener('click', openExportModal);
   els.closeExportBtn.addEventListener('click', () => els.exportModal.classList.remove('open'));
-  els.playBtn.addEventListener('click', () => state.isPlaying ? stopPlayback() : startPlayback());
+  els.playBtn.addEventListener('click', () => {
+    clearTimeout(resumeTimer);
+    if (state.isPlaying) {
+      stopPlayback();
+    } else {
+      startPlayback();
+    }
+  });
   els.stopBtn.addEventListener('click', () => {
+    clearTimeout(resumeTimer);
     stopPlayback();
     state.currentSec = 0;
     els.timecode.textContent = formatTime(0);
