@@ -459,7 +459,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">最大4分割・配置変更OK</span>
+      <span class="badge">MP4優先・4分割</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -508,7 +508,7 @@
     </div>
     <div id="downloadFallback" class="download-fallback">
       自動ダウンロードが開始されない場合は、こちらをタップして保存してください：
-      <br><a id="manualDownloadLink" href="#" download="spicebar-4split.webm">ファイルを保存する</a>
+      <br><a id="manualDownloadLink" href="#" download="spicebar-4split.mp4">ファイルを保存する</a>
     </div>
     <div style="font-size:12px;color:var(--muted);margin-top:8px;">
       配置反映済み・Android / iPhone 混在対策（30fps固定・48kHz統一・遅延補正 <code>adelay</code>）FFmpeg コマンド：
@@ -588,6 +588,22 @@
     const m = Math.floor(s / 60);
     const r = s - m * 60;
     return `${String(m).padStart(2, '0')}:${r.toFixed(3).padStart(6, '0')}`;
+  }
+
+  function pickRecorderMime() {
+    const candidates = [
+      { mime: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4' },
+      { mime: 'video/mp4;codecs=avc1,mp4a.40.2', ext: 'mp4' },
+      { mime: 'video/mp4', ext: 'mp4' },
+      { mime: 'video/webm;codecs=vp8,opus', ext: 'webm' },
+      { mime: 'video/webm', ext: 'webm' }
+    ];
+    for (const c of candidates) {
+      if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(c.mime)) {
+        return c;
+      }
+    }
+    return { mime: 'video/webm', ext: 'webm' };
   }
 
   function syncSlots() {
@@ -1182,23 +1198,33 @@
 
     const stream = canvas.captureStream(30);
     dest.stream.getAudioTracks().forEach(tr => stream.addTrack(tr));
-    const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus') ? 'video/webm;codecs=vp8,opus' : 'video/webm';
-    const rec = new MediaRecorder(stream, { mimeType: mime });
+
+    const picked = pickRecorderMime();
+    let rec;
+    try {
+      rec = new MediaRecorder(stream, { mimeType: picked.mime });
+    } catch {
+      rec = new MediaRecorder(stream);
+    }
+    const actualExt = (rec.mimeType || picked.mime).includes('mp4') ? 'mp4' : 'webm';
+    const actualMime = rec.mimeType || picked.mime;
+
     const chunks = [];
     rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
     rec.onstop = () => {
       srcs.forEach(s => { try { s.stop(); } catch {} });
       mediaList.forEach(m => { if (m && m.type === 'video') { m.el.pause(); m.el.src = ''; } });
       objectUrls.forEach(u => URL.revokeObjectURL(u));
-      const blob = new Blob(chunks, { type: mime });
+      const blob = new Blob(chunks, { type: actualMime });
+      const filename = `spicebar-4split.${actualExt}`;
       els.progressFill.style.width = '100%';
-      els.progressText.textContent = '実写動画の書き出し完了！';
+      els.progressText.textContent = `書き出し完了！（${actualExt.toUpperCase()}形式）`;
       els.renderVideoBtn.disabled = false;
-      triggerDownload(blob, 'spicebar-4split.webm');
-      showToast('実写合成動画を書き出しました');
+      triggerDownload(blob, filename);
+      showToast(`${actualExt.toUpperCase()}形式で書き出しました`);
     };
 
-    els.progressText.textContent = '実写動画を合成＆録画中...（再生時間と同じだけかかります）';
+    els.progressText.textContent = `実写動画を合成＆録画中...（${actualExt.toUpperCase()}形式 / 再生時間と同じだけかかります）`;
     rec.start();
     const startTs = performance.now();
 
