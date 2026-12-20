@@ -481,7 +481,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">HD画質・音声復帰対策済</span>
+      <span class="badge">HD画質・完全同期補正済</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -616,7 +616,6 @@
     return state.audioCtx;
   }
 
-  // 音声エンジンがスリープした時の自動復帰（画面タッチ／クリック時）
   ['pointerdown', 'keydown'].forEach(ev => {
     window.addEventListener(ev, () => {
       if (state.audioCtx && state.audioCtx.state === 'suspended') {
@@ -1133,7 +1132,6 @@
       return;
     }
     const ctx = ensureAudioCtx();
-    // ブラウザの音声エンジンがスリープ中なら確実に復帰を待つ
     if (ctx.state === 'suspended') {
       try {
         await ctx.resume();
@@ -1175,7 +1173,10 @@
     const totalDur = getTotalDuration();
     const tick = () => {
       if (!state.isPlaying) return;
-      state.currentSec = state.playOffsetSec + (ctx.currentTime - state.playStartCtxTime);
+      // 音声のハードウェア出力遅延を差し引いて、赤い再生バーと実際の音を一致させる
+      const latency = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
+      const rawElapsed = ctx.currentTime - state.playStartCtxTime;
+      state.currentSec = state.playOffsetSec + Math.max(0, rawElapsed - latency);
       if (state.currentSec >= totalDur) {
         state.currentSec = 0;
         stopPlayback();
@@ -1386,25 +1387,7 @@
 
     const dest = ctx.createMediaStreamDestination();
     const anySolo = state.tracks.some(t => t.solo);
-    const now = ctx.currentTime;
     const srcs = [];
-    state.tracks.forEach(t => {
-      if (!t.buffer) return;
-      if (anySolo ? !t.solo : t.muted) return;
-      const s = ctx.createBufferSource();
-      s.buffer = t.buffer;
-      const g = ctx.createGain();
-      g.gain.value = t.volume;
-      s.connect(g);
-      g.connect(dest);
-      const startAt = (t.offsetMs / 1000) - minOffsetSec;
-      if (startAt >= 0) {
-        s.start(now + startAt, 0);
-      } else {
-        s.start(now, -startAt);
-      }
-      srcs.push(s);
-    });
 
     const stream = canvas.captureStream(30);
     dest.stream.getAudioTracks().forEach(tr => stream.addTrack(tr));
@@ -1440,7 +1423,27 @@
 
     els.progressText.textContent = `実写動画を合成＆録画中...（HD画質・${actualExt.toUpperCase()}形式）`;
     rec.start(1000);
+
+    // 録画開始と「同時」に音声と映像の基準時刻をスタートさせる
+    const now = ctx.currentTime;
     const startTs = performance.now();
+    state.tracks.forEach(t => {
+      if (!t.buffer) return;
+      if (anySolo ? !t.solo : t.muted) return;
+      const s = ctx.createBufferSource();
+      s.buffer = t.buffer;
+      const g = ctx.createGain();
+      g.gain.value = t.volume;
+      s.connect(g);
+      g.connect(dest);
+      const startAt = (t.offsetMs / 1000) - minOffsetSec;
+      if (startAt >= 0) {
+        s.start(now + startAt, 0);
+      } else {
+        s.start(now, -startAt);
+      }
+      srcs.push(s);
+    });
 
     const fps = 30;
     const frameMs = Math.round(1000 / fps);
