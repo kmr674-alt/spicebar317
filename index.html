@@ -445,7 +445,7 @@
     border-radius: 10px;
     overflow: hidden;
     border: 1px solid var(--border);
-    margin: 10px 0 12px;
+    margin: 10px 0 8px;
   }
   .rec-preview-wrap video {
     width: 100%;
@@ -468,6 +468,28 @@
     padding: 3px 8px;
     border-radius: 6px;
     z-index: 4;
+  }
+  .rec-meter-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .rec-meter-bg {
+    flex: 1;
+    height: 10px;
+    background: #0c0c12;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .rec-meter-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--success);
+    transition: width 0.05s linear;
   }
   .rec-countdown {
     position: absolute;
@@ -656,7 +678,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">HD画質・WebM/Opus音声対応</span>
+      <span class="badge">HD画質・マイク診断メーター付</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -698,8 +720,8 @@
       <button type="button" id="closeRecBtn" class="danger">閉じる</button>
     </h2>
     <div class="rec-note">
-      ※ 先に下の<strong>「全画面＆横向き固定」</strong>を押してカメラを横向き（プレビュー右上が <code>1280x720</code> など横長表示）に切り替えてから録画してください。<br>
-      ※ 必ず<strong>有線イヤホン</strong>を装着してください。開始位置：<span id="recStartPos">00:00.000</span>
+      ※ 先に<strong>「全画面＆横向き固定」</strong>を押して横向きに切り替えてください。<br>
+      ※ 下の<strong>マイク入力バー</strong>が声に反応して緑色に動くことを確認してから録画してください。開始位置：<span id="recStartPos">00:00.000</span>
     </div>
     <div class="rec-preview-wrap">
       <video id="recVideo" autoplay playsinline muted class="mirror"></video>
@@ -707,6 +729,12 @@
       <div id="recResBadge" class="rec-res-badge">-- x --</div>
       <div id="recCountdown" class="rec-countdown">3</div>
       <div id="recIndicator" class="rec-indicator"><span class="rec-dot"></span>録画中 <span id="recElapsed">00:00</span></div>
+    </div>
+
+    <div id="recMeterRow" class="rec-meter-row">
+      <span>マイク入力</span>
+      <div class="rec-meter-bg"><div id="recMeterFill" class="rec-meter-fill"></div></div>
+      <span id="recMeterStatus">確認中...</span>
     </div>
 
     <!-- 録画前・録画中の操作ボタン -->
@@ -795,7 +823,10 @@
     recStartMs: 0,
     startOffsetMs: 0,
     pendingFile: null,
-    reviewUrl: null
+    reviewUrl: null,
+    meterRafId: null,
+    meterSource: null,
+    meterAnalyser: null
   };
 
   function sliderToPxPerSec(val) {
@@ -816,6 +847,9 @@
     recVideo: document.getElementById('recVideo'),
     recReviewVideo: document.getElementById('recReviewVideo'),
     recResBadge: document.getElementById('recResBadge'),
+    recMeterRow: document.getElementById('recMeterRow'),
+    recMeterFill: document.getElementById('recMeterFill'),
+    recMeterStatus: document.getElementById('recMeterStatus'),
     recCountdown: document.getElementById('recCountdown'),
     recIndicator: document.getElementById('recIndicator'),
     recElapsed: document.getElementById('recElapsed'),
@@ -1212,7 +1246,56 @@
     }, delayMs);
   }
 
-  // ===== カメラ録画機能 =====
+  // ===== カメラ＆マイク診断メーター機能 =====
+  function stopMicMeter() {
+    if (recState.meterRafId) {
+      cancelAnimationFrame(recState.meterRafId);
+      recState.meterRafId = null;
+    }
+    if (recState.meterSource) {
+      try { recState.meterSource.disconnect(); } catch {}
+      recState.meterSource = null;
+    }
+    recState.meterAnalyser = null;
+    els.recMeterFill.style.width = '0%';
+  }
+
+  function startMicMeter(stream) {
+    stopMicMeter();
+    const audioTracks = stream.getAudioTracks();
+    if (!audioTracks.length) {
+      els.recMeterStatus.textContent = '音声トラックなし';
+      return;
+    }
+    const track = audioTracks[0];
+    els.recMeterStatus.textContent = track.muted ? 'ミュート中' : '入力OK';
+    try {
+      const ctx = ensureAudioCtx();
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+      recState.meterSource = source;
+      recState.meterAnalyser = analyser;
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      const tick = () => {
+        if (!recState.meterAnalyser) return;
+        analyser.getByteTimeDomainData(data);
+        let maxDev = 0;
+        for (let i = 0; i < data.length; i++) {
+          const dev = Math.abs(data[i] - 128);
+          if (dev > maxDev) maxDev = dev;
+        }
+        const pct = Math.min(100, Math.round((maxDev / 64) * 100));
+        els.recMeterFill.style.width = `${pct}%`;
+        recState.meterRafId = requestAnimationFrame(tick);
+      };
+      tick();
+    } catch {
+      els.recMeterStatus.textContent = '計測不可';
+    }
+  }
+
   function updateResBadge() {
     const w = els.recVideo.videoWidth;
     const h = els.recVideo.videoHeight;
@@ -1275,6 +1358,7 @@
     els.recReviewVideo.style.display = 'none';
     els.recVideo.style.display = 'block';
     els.recResBadge.style.display = 'block';
+    els.recMeterRow.style.display = 'flex';
     els.recReviewActions.style.display = 'none';
     els.recLiveActions.style.display = 'flex';
   }
@@ -1289,24 +1373,23 @@
           height: { ideal: 720 },
           aspectRatio: { ideal: 16 / 9 }
         },
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false
-        }
+        audio: true
       });
       recState.stream = stream;
       els.recVideo.srcObject = stream;
       els.recVideo.classList.toggle('mirror', recState.facingMode === 'user');
       els.startRecBtn.disabled = false;
       setTimeout(updateResBadge, 250);
+      startMicMeter(stream);
     } catch (err) {
+      els.recMeterStatus.textContent = '許可エラー';
       showToast('カメラまたはマイクの許可が必要です: ' + (err.message || err), 4500);
       els.startRecBtn.disabled = true;
     }
   }
 
   function stopCameraStream() {
+    stopMicMeter();
     if (recState.stream) {
       recState.stream.getTracks().forEach(t => t.stop());
       recState.stream = null;
@@ -1409,6 +1492,7 @@
 
       els.recVideo.style.display = 'none';
       els.recResBadge.style.display = 'none';
+      els.recMeterRow.style.display = 'none';
       els.recReviewVideo.muted = false;
       els.recReviewVideo.volume = 1.0;
       els.recReviewVideo.src = recState.reviewUrl;
@@ -1416,7 +1500,7 @@
       els.recReviewVideo.style.display = 'block';
       els.recLiveActions.style.display = 'none';
       els.recReviewActions.style.display = 'flex';
-      showToast(`録画完了: ${actualMime} (${Math.round(blob.size / 1024)}KB) / 音が出ない場合は本体のメディア音量を確認`, 5000);
+      showToast(`録画完了: ${actualMime} (${Math.round(blob.size / 1024)}KB)`, 4500);
     };
 
     recState.recorder = rec;
