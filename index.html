@@ -651,7 +651,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">HD画質・録画＆カット対応</span>
+      <span class="badge">HD画質・横向き録画＆確認対応</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -687,25 +687,36 @@
 
 <!-- Camera Record Modal -->
 <div id="recModal" class="modal-backdrop">
-  <div class="modal">
+  <div class="modal" id="recModalInner">
     <h2>
       <span>音を聞きながらカメラ録画</span>
       <button type="button" id="closeRecBtn" class="danger">閉じる</button>
     </h2>
     <div class="rec-note">
-      ※ 他のパートの音がマイクに入らないよう、必ず<strong>有線イヤホン</strong>を装着してください（Bluetoothは遅延してズレやすいため非推奨）。<br>
-      ※ 録画スタートを押すと <strong>3秒カウントダウン</strong> の後、現在の赤いバーの位置（<span id="recStartPos">00:00.000</span>）から既存トラックを再生しつつ録画を始めます。
+      ※ スマホは<strong>横向き（自動回転オン）</strong>にして撮影してください。下の<strong>「全画面＆横向き固定」</strong>を押すと自動で横向きにできます（Android Chrome対応）。<br>
+      ※ 必ず<strong>有線イヤホン</strong>を装着してください。録画スタートを押すと <strong>3秒カウントダウン</strong> の後、現在の赤いバーの位置（<span id="recStartPos">00:00.000</span>）から開始します。
     </div>
     <div class="rec-preview-wrap">
       <video id="recVideo" autoplay playsinline muted class="mirror"></video>
+      <video id="recReviewVideo" playsinline controls style="display:none;"></video>
       <div id="recCountdown" class="rec-countdown">3</div>
       <div id="recIndicator" class="rec-indicator"><span class="rec-dot"></span>録画中 <span id="recElapsed">00:00</span></div>
     </div>
-    <div class="rec-actions">
+
+    <!-- 録画前・録画中の操作ボタン -->
+    <div id="recLiveActions" class="rec-actions">
+      <button type="button" id="lockLandscapeBtn">全画面＆横向き固定</button>
       <button type="button" id="switchCamBtn">カメラ切替（前面/背面）</button>
       <button type="button" id="startRecBtn" class="rec-btn">● 3秒後に録画スタート</button>
-      <button type="button" id="stopRecBtn" class="primary" disabled>■ 録画停止＆トラック追加</button>
+      <button type="button" id="stopRecBtn" class="primary" disabled>■ 録画停止</button>
     </div>
+
+    <!-- 録画停止後の確認ボタン -->
+    <div id="recReviewActions" class="rec-actions" style="display:none;">
+      <button type="button" id="acceptRecBtn" class="success">＋ この映像をトラックに追加</button>
+      <button type="button" id="retryRecBtn">↻ 撮り直す</button>
+    </div>
+
     <div style="font-size:11px;color:var(--muted);margin-top:8px;">
       ※ 録画データはブラウザ内だけで処理され、外部サーバーやGitHubには一切保存されません。
     </div>
@@ -776,7 +787,9 @@
     countdownTimer: null,
     elapsedTimer: null,
     recStartMs: 0,
-    startOffsetMs: 0
+    startOffsetMs: 0,
+    pendingFile: null,
+    reviewUrl: null
   };
 
   function sliderToPxPerSec(val) {
@@ -793,14 +806,21 @@
     openRecBtn: document.getElementById('openRecBtn'),
     closeRecBtn: document.getElementById('closeRecBtn'),
     recModal: document.getElementById('recModal'),
+    recModalInner: document.getElementById('recModalInner'),
     recVideo: document.getElementById('recVideo'),
+    recReviewVideo: document.getElementById('recReviewVideo'),
     recCountdown: document.getElementById('recCountdown'),
     recIndicator: document.getElementById('recIndicator'),
     recElapsed: document.getElementById('recElapsed'),
     recStartPos: document.getElementById('recStartPos'),
+    recLiveActions: document.getElementById('recLiveActions'),
+    recReviewActions: document.getElementById('recReviewActions'),
+    lockLandscapeBtn: document.getElementById('lockLandscapeBtn'),
     switchCamBtn: document.getElementById('switchCamBtn'),
     startRecBtn: document.getElementById('startRecBtn'),
     stopRecBtn: document.getElementById('stopRecBtn'),
+    acceptRecBtn: document.getElementById('acceptRecBtn'),
+    retryRecBtn: document.getElementById('retryRecBtn'),
     addBlankBtn: document.getElementById('addBlankBtn'),
     openExportBtn: document.getElementById('openExportBtn'),
     closeExportBtn: document.getElementById('closeExportBtn'),
@@ -1186,6 +1206,51 @@
   }
 
   // ===== カメラ録画機能 =====
+  async function lockLandscapeMode() {
+    try {
+      const target = els.recModalInner;
+      if (target.requestFullscreen) {
+        await target.requestFullscreen();
+      } else if (target.webkitRequestFullscreen) {
+        await target.webkitRequestFullscreen();
+      }
+      if (screen.orientation && screen.orientation.lock) {
+        await screen.orientation.lock('landscape');
+        showToast('横向きに固定しました');
+      } else {
+        showToast('全画面にしました。スマホを横向きにして撮影してください');
+      }
+    } catch {
+      showToast('スマホの「自動回転」をオンにして本体を横向きにしてください', 3500);
+    }
+  }
+
+  function unlockLandscapeMode() {
+    try {
+      if (screen.orientation && screen.orientation.unlock) {
+        screen.orientation.unlock();
+      }
+      if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+    } catch {}
+  }
+
+  function clearPendingReview() {
+    if (recState.reviewUrl) {
+      URL.revokeObjectURL(recState.reviewUrl);
+      recState.reviewUrl = null;
+    }
+    recState.pendingFile = null;
+    els.recReviewVideo.pause();
+    els.recReviewVideo.removeAttribute('src');
+    els.recReviewVideo.load();
+    els.recReviewVideo.style.display = 'none';
+    els.recVideo.style.display = 'block';
+    els.recReviewActions.style.display = 'none';
+    els.recLiveActions.style.display = 'flex';
+  }
+
   async function startCameraPreview() {
     stopCameraStream();
     try {
@@ -1193,7 +1258,8 @@
         video: {
           facingMode: recState.facingMode,
           width: { ideal: 1280 },
-          height: { ideal: 720 }
+          height: { ideal: 720 },
+          aspectRatio: { ideal: 16 / 9 }
         },
         audio: {
           echoCancellation: false,
@@ -1225,6 +1291,7 @@
       return;
     }
     stopPlayback();
+    clearPendingReview();
     els.recStartPos.textContent = formatTime(state.currentSec);
     els.recCountdown.classList.remove('show');
     els.recIndicator.classList.remove('show');
@@ -1240,6 +1307,8 @@
     if (recState.isRecording && recState.recorder && recState.recorder.state !== 'inactive') {
       recState.recorder.stop();
     }
+    clearPendingReview();
+    unlockLandscapeMode();
     stopPlayback();
     stopCameraStream();
     els.recModal.classList.remove('open');
@@ -1288,7 +1357,7 @@
       if (e.data && e.data.size > 0) recState.chunks.push(e.data);
     };
 
-    rec.onstop = async () => {
+    rec.onstop = () => {
       recState.isRecording = false;
       clearInterval(recState.elapsedTimer);
       els.recIndicator.classList.remove('show');
@@ -1305,11 +1374,16 @@
       const blob = new Blob(recState.chunks, { type: actualMime });
       const recNum = state.tracks.length + 1;
       const filename = `rec_take${recNum}.${actualExt}`;
-      const file = new File([blob], filename, { type: actualMime });
+      recState.pendingFile = new File([blob], filename, { type: actualMime });
+      recState.reviewUrl = URL.createObjectURL(blob);
 
-      closeRecModal();
-      showToast(`録画をトラック「rec_take${recNum}」として追加中...`);
-      await addFiles([file], recState.startOffsetMs);
+      // 確認画面へ切り替え
+      els.recVideo.style.display = 'none';
+      els.recReviewVideo.src = recState.reviewUrl;
+      els.recReviewVideo.style.display = 'block';
+      els.recLiveActions.style.display = 'none';
+      els.recReviewActions.style.display = 'flex';
+      showToast('映像を確認して「トラックに追加」か「撮り直す」を選んでください');
     };
 
     recState.recorder = rec;
@@ -1317,7 +1391,6 @@
     recState.recStartMs = performance.now();
     rec.start(1000);
 
-    // 既存トラックを同時再生（有線イヤホンで試聴）
     if (state.tracks.some(t => t.buffer)) {
       startPlayback();
     }
@@ -2089,12 +2162,25 @@
   els.mediaInput.addEventListener('change', (e) => addFiles(e.target.files));
   els.openRecBtn.addEventListener('click', openRecModal);
   els.closeRecBtn.addEventListener('click', closeRecModal);
+  els.lockLandscapeBtn.addEventListener('click', lockLandscapeMode);
   els.switchCamBtn.addEventListener('click', () => {
     recState.facingMode = recState.facingMode === 'user' ? 'environment' : 'user';
     startCameraPreview();
   });
   els.startRecBtn.addEventListener('click', beginCountdownAndRecord);
   els.stopRecBtn.addEventListener('click', stopActualRecording);
+  els.acceptRecBtn.addEventListener('click', async () => {
+    if (!recState.pendingFile) return;
+    const fileToAdd = recState.pendingFile;
+    const offsetToUse = recState.startOffsetMs;
+    closeRecModal();
+    showToast(`「${fileToAdd.name}」をトラックに追加中...`);
+    await addFiles([fileToAdd], offsetToUse);
+  });
+  els.retryRecBtn.addEventListener('click', () => {
+    clearPendingReview();
+    startCameraPreview();
+  });
   els.addBlankBtn.addEventListener('click', addBlankTrack);
   els.openExportBtn.addEventListener('click', openExportModal);
   els.closeExportBtn.addEventListener('click', () => els.exportModal.classList.remove('open'));
