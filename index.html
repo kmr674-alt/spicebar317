@@ -93,6 +93,12 @@
     border-color: var(--success);
     color: #0b2615;
   }
+  button.rec-btn {
+    background: #c93838;
+    border-color: #e55353;
+    color: #fff;
+  }
+  button.rec-btn:hover { background: #e04444; }
   button.danger {
     background: transparent;
     border-color: rgba(229,83,83,0.5);
@@ -439,6 +445,81 @@
     padding: 18px;
   }
   .modal h2 { margin: 0 0 8px; font-size: 17px; display: flex; justify-content: space-between; align-items: center; }
+  .rec-preview-wrap {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    background: #08080c;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    margin: 10px 0 12px;
+  }
+  .rec-preview-wrap video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .rec-preview-wrap video.mirror {
+    transform: scaleX(-1);
+  }
+  .rec-countdown {
+    position: absolute;
+    inset: 0;
+    background: rgba(0,0,0,0.55);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    font-size: 96px;
+    font-weight: 800;
+    color: #fff;
+    text-shadow: 0 4px 24px rgba(0,0,0,0.8);
+    z-index: 5;
+  }
+  .rec-countdown.show { display: flex; }
+  .rec-indicator {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    background: rgba(0,0,0,0.72);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 999px;
+    display: none;
+    align-items: center;
+    gap: 6px;
+    z-index: 4;
+  }
+  .rec-indicator.show { display: inline-flex; }
+  .rec-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #ff4d4f;
+    animation: blink 1s infinite;
+  }
+  @keyframes blink {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.2; }
+  }
+  .rec-note {
+    font-size: 12px;
+    color: var(--muted);
+    background: #14141b;
+    border: 1px solid var(--border);
+    padding: 8px 10px;
+    border-radius: 8px;
+    margin-bottom: 12px;
+  }
+  .rec-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
   .grid-hint { font-size: 12px; color: var(--muted); margin-bottom: 10px; }
   .grid-preview {
     display: grid;
@@ -570,11 +651,12 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">HD画質・前後カット＆シーク対応</span>
+      <span class="badge">HD画質・録画＆カット対応</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
       <label for="mediaInput" class="btn primary" id="addMemberLabel">＋ メンバー追加（動画/音声）</label>
+      <button type="button" id="openRecBtn" class="rec-btn">● 音を聞きながら録画</button>
       <button type="button" id="addBlankBtn">＋ 名前だけ追加</button>
       <button type="button" id="openExportBtn" class="success">書き出し / 保存</button>
     </div>
@@ -598,10 +680,37 @@
 <main>
   <div id="emptyState" class="empty-state">
     <strong>まだメンバーが追加されていません</strong>
-    <p>「＋ メンバー追加（動画/音声）」からAndroidやiPhoneの動画・音声を選択して追加してください。</p>
+    <p>「＋ メンバー追加（動画/音声）」または「● 音を聞きながら録画」からスタートしてください。</p>
   </div>
   <div id="tracks" class="tracks"></div>
 </main>
+
+<!-- Camera Record Modal -->
+<div id="recModal" class="modal-backdrop">
+  <div class="modal">
+    <h2>
+      <span>音を聞きながらカメラ録画</span>
+      <button type="button" id="closeRecBtn" class="danger">閉じる</button>
+    </h2>
+    <div class="rec-note">
+      ※ 他のパートの音がマイクに入らないよう、必ず<strong>有線イヤホン</strong>を装着してください（Bluetoothは遅延してズレやすいため非推奨）。<br>
+      ※ 録画スタートを押すと <strong>3秒カウントダウン</strong> の後、現在の赤いバーの位置（<span id="recStartPos">00:00.000</span>）から既存トラックを再生しつつ録画を始めます。
+    </div>
+    <div class="rec-preview-wrap">
+      <video id="recVideo" autoplay playsinline muted class="mirror"></video>
+      <div id="recCountdown" class="rec-countdown">3</div>
+      <div id="recIndicator" class="rec-indicator"><span class="rec-dot"></span>録画中 <span id="recElapsed">00:00</span></div>
+    </div>
+    <div class="rec-actions">
+      <button type="button" id="switchCamBtn">カメラ切替（前面/背面）</button>
+      <button type="button" id="startRecBtn" class="rec-btn">● 3秒後に録画スタート</button>
+      <button type="button" id="stopRecBtn" class="primary" disabled>■ 録画停止＆トラック追加</button>
+    </div>
+    <div style="font-size:11px;color:var(--muted);margin-top:8px;">
+      ※ 録画データはブラウザ内だけで処理され、外部サーバーやGitHubには一切保存されません。
+    </div>
+  </div>
+</div>
 
 <!-- Export Modal -->
 <div id="exportModal" class="modal-backdrop">
@@ -658,6 +767,18 @@
     nextId: 1
   };
 
+  const recState = {
+    stream: null,
+    facingMode: 'user',
+    recorder: null,
+    chunks: [],
+    isRecording: false,
+    countdownTimer: null,
+    elapsedTimer: null,
+    recStartMs: 0,
+    startOffsetMs: 0
+  };
+
   function sliderToPxPerSec(val) {
     const min = 4;
     const max = 400;
@@ -669,6 +790,17 @@
 
   const els = {
     mediaInput: document.getElementById('mediaInput'),
+    openRecBtn: document.getElementById('openRecBtn'),
+    closeRecBtn: document.getElementById('closeRecBtn'),
+    recModal: document.getElementById('recModal'),
+    recVideo: document.getElementById('recVideo'),
+    recCountdown: document.getElementById('recCountdown'),
+    recIndicator: document.getElementById('recIndicator'),
+    recElapsed: document.getElementById('recElapsed'),
+    recStartPos: document.getElementById('recStartPos'),
+    switchCamBtn: document.getElementById('switchCamBtn'),
+    startRecBtn: document.getElementById('startRecBtn'),
+    stopRecBtn: document.getElementById('stopRecBtn'),
     addBlankBtn: document.getElementById('addBlankBtn'),
     openExportBtn: document.getElementById('openExportBtn'),
     closeExportBtn: document.getElementById('closeExportBtn'),
@@ -724,6 +856,13 @@
     const m = Math.floor(s / 60);
     const r = s - m * 60;
     return `${String(m).padStart(2, '0')}:${r.toFixed(3).padStart(6, '0')}`;
+  }
+
+  function formatShortTime(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
   }
 
   function getTrimBounds(track) {
@@ -940,7 +1079,7 @@
     track.loading = false;
   }
 
-  async function addFiles(fileList) {
+  async function addFiles(fileList, presetOffsetMs = 0) {
     const files = Array.from(fileList || []);
     if (!files.length) return;
     ensureAudioCtx();
@@ -962,7 +1101,7 @@
         buffer: null,
         peaks: null,
         duration: 0,
-        offsetMs: 0,
+        offsetMs: Math.round(presetOffsetMs),
         trimStartMs: 0,
         trimEndMs: 0,
         volume: 0.9,
@@ -1046,6 +1185,160 @@
     }, delayMs);
   }
 
+  // ===== カメラ録画機能 =====
+  async function startCameraPreview() {
+    stopCameraStream();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: recState.facingMode,
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
+        },
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false
+        }
+      });
+      recState.stream = stream;
+      els.recVideo.srcObject = stream;
+      els.recVideo.classList.toggle('mirror', recState.facingMode === 'user');
+      els.startRecBtn.disabled = false;
+    } catch (err) {
+      showToast('カメラまたはマイクの許可が必要です: ' + (err.message || err), 4500);
+      els.startRecBtn.disabled = true;
+    }
+  }
+
+  function stopCameraStream() {
+    if (recState.stream) {
+      recState.stream.getTracks().forEach(t => t.stop());
+      recState.stream = null;
+    }
+    els.recVideo.srcObject = null;
+  }
+
+  function openRecModal() {
+    if (state.tracks.length >= MAX_TRACKS) {
+      showToast('最大4人までです。先にトラックを削除してください');
+      return;
+    }
+    stopPlayback();
+    els.recStartPos.textContent = formatTime(state.currentSec);
+    els.recCountdown.classList.remove('show');
+    els.recIndicator.classList.remove('show');
+    els.stopRecBtn.disabled = true;
+    els.switchCamBtn.disabled = false;
+    els.recModal.classList.add('open');
+    startCameraPreview();
+  }
+
+  function closeRecModal() {
+    clearInterval(recState.countdownTimer);
+    clearInterval(recState.elapsedTimer);
+    if (recState.isRecording && recState.recorder && recState.recorder.state !== 'inactive') {
+      recState.recorder.stop();
+    }
+    stopPlayback();
+    stopCameraStream();
+    els.recModal.classList.remove('open');
+  }
+
+  function beginCountdownAndRecord() {
+    if (!recState.stream || recState.isRecording) return;
+    ensureAudioCtx();
+    els.startRecBtn.disabled = true;
+    els.switchCamBtn.disabled = true;
+    els.closeRecBtn.disabled = true;
+
+    let count = 3;
+    els.recCountdown.textContent = String(count);
+    els.recCountdown.classList.add('show');
+
+    recState.countdownTimer = setInterval(() => {
+      count -= 1;
+      if (count > 0) {
+        els.recCountdown.textContent = String(count);
+      } else {
+        clearInterval(recState.countdownTimer);
+        els.recCountdown.classList.remove('show');
+        startActualRecording();
+      }
+    }, 1000);
+  }
+
+  function startActualRecording() {
+    recState.chunks = [];
+    recState.startOffsetMs = Math.round(state.currentSec * 1000);
+    const picked = pickRecorderMime();
+    let rec;
+    try {
+      rec = new MediaRecorder(recState.stream, {
+        mimeType: picked.mime,
+        videoBitsPerSecond: 3000000
+      });
+    } catch {
+      rec = new MediaRecorder(recState.stream);
+    }
+    const actualMime = rec.mimeType || picked.mime;
+    const actualExt = actualMime.includes('mp4') ? 'mp4' : 'webm';
+
+    rec.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) recState.chunks.push(e.data);
+    };
+
+    rec.onstop = async () => {
+      recState.isRecording = false;
+      clearInterval(recState.elapsedTimer);
+      els.recIndicator.classList.remove('show');
+      els.closeRecBtn.disabled = false;
+      els.stopRecBtn.disabled = true;
+      els.startRecBtn.disabled = false;
+      els.switchCamBtn.disabled = false;
+      stopPlayback();
+
+      if (!recState.chunks.length) {
+        showToast('録画データが保存できませんでした');
+        return;
+      }
+      const blob = new Blob(recState.chunks, { type: actualMime });
+      const recNum = state.tracks.length + 1;
+      const filename = `rec_take${recNum}.${actualExt}`;
+      const file = new File([blob], filename, { type: actualMime });
+
+      closeRecModal();
+      showToast(`録画をトラック「rec_take${recNum}」として追加中...`);
+      await addFiles([file], recState.startOffsetMs);
+    };
+
+    recState.recorder = rec;
+    recState.isRecording = true;
+    recState.recStartMs = performance.now();
+    rec.start(1000);
+
+    // 既存トラックを同時再生（有線イヤホンで試聴）
+    if (state.tracks.some(t => t.buffer)) {
+      startPlayback();
+    }
+
+    els.recIndicator.classList.add('show');
+    els.recElapsed.textContent = '00:00';
+    recState.elapsedTimer = setInterval(() => {
+      const sec = (performance.now() - recState.recStartMs) / 1000;
+      els.recElapsed.textContent = formatShortTime(sec);
+    }, 250);
+
+    els.stopRecBtn.disabled = false;
+  }
+
+  function stopActualRecording() {
+    if (recState.recorder && recState.recorder.state !== 'inactive') {
+      recState.recorder.stop();
+    }
+  }
+
+  // ===== トラック描画 =====
   function renderTracks() {
     const prevScroll = document.querySelector('.wave-area')?.scrollLeft || 0;
     els.emptyState.style.display = state.tracks.length ? 'none' : 'block';
@@ -1158,7 +1451,6 @@
         });
       });
 
-      // 現在の再生位置で前をカット
       header.querySelector('.trim-start-btn').addEventListener('click', () => {
         if (!track.buffer) return;
         const b = getTrimBounds(track);
@@ -1173,7 +1465,6 @@
         showToast(`「${track.name}」の前を ${(track.trimStartMs / 1000).toFixed(2)}s カットしました`, 1800);
       });
 
-      // 現在の再生位置で後をカット
       header.querySelector('.trim-end-btn').addEventListener('click', () => {
         if (!track.buffer) return;
         const b = getTrimBounds(track);
@@ -1188,7 +1479,6 @@
         showToast(`「${track.name}」の後を ${(track.trimEndMs / 1000).toFixed(2)}s カットしました`, 1800);
       });
 
-      // 前後カットを解除
       header.querySelector('.trim-reset-btn').addEventListener('click', () => {
         track.trimStartMs = 0;
         track.trimEndMs = 0;
@@ -1219,7 +1509,6 @@
       wrap.className = 'wave-canvas-wrap';
       wrap.style.width = `${totalW}px`;
 
-      // 波形エリアの空きスペースをタップ/クリックして再生位置を移動（シーク）
       wrap.addEventListener('click', (e) => {
         if (e.target.closest('.wave-bar') || e.target.closest('.trim-handle')) return;
         const rect = wrap.getBoundingClientRect();
@@ -1256,7 +1545,6 @@
         }
         bar.appendChild(cv);
 
-        // カット部分のグレーアウト表示
         const leftShade = document.createElement('div');
         leftShade.className = 'trim-shade left';
         const rightShade = document.createElement('div');
@@ -1275,7 +1563,6 @@
           header.querySelector('.trim-end-label').textContent = `後カット: ${(b.endMs / 1000).toFixed(2)}s`;
         };
 
-        // 左右ドラッグ用ハンドル
         const leftHandle = document.createElement('div');
         leftHandle.className = 'trim-handle left';
         leftHandle.title = 'ドラッグして先頭をカット';
@@ -1289,7 +1576,6 @@
         bar.appendChild(rightHandle);
         updateShades();
 
-        // 左ハンドルドラッグ（前カット）
         let tStartX = 0;
         let tStartVal = 0;
         let wasPlayingTrim = false;
@@ -1325,7 +1611,6 @@
         leftHandle.addEventListener('pointerup', endLeftTrim);
         leftHandle.addEventListener('pointercancel', endLeftTrim);
 
-        // 右ハンドルドラッグ（後カット）
         rightHandle.addEventListener('pointerdown', (e) => {
           tStartX = e.clientX;
           tStartVal = track.trimEndMs || 0;
@@ -1358,7 +1643,6 @@
         rightHandle.addEventListener('pointerup', endRightTrim);
         rightHandle.addEventListener('pointercancel', endRightTrim);
 
-        // 波形中央ドラッグ（全体タイミング移動）
         let startX = 0;
         let startOff = 0;
         let wasPlayingBeforeDrag = false;
@@ -1803,6 +2087,14 @@
 
   // Events
   els.mediaInput.addEventListener('change', (e) => addFiles(e.target.files));
+  els.openRecBtn.addEventListener('click', openRecModal);
+  els.closeRecBtn.addEventListener('click', closeRecModal);
+  els.switchCamBtn.addEventListener('click', () => {
+    recState.facingMode = recState.facingMode === 'user' ? 'environment' : 'user';
+    startCameraPreview();
+  });
+  els.startRecBtn.addEventListener('click', beginCountdownAndRecord);
+  els.stopRecBtn.addEventListener('click', stopActualRecording);
   els.addBlankBtn.addEventListener('click', addBlankTrack);
   els.openExportBtn.addEventListener('click', openExportModal);
   els.closeExportBtn.addEventListener('click', () => els.exportModal.classList.remove('open'));
