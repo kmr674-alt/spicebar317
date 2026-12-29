@@ -697,7 +697,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">HD画質・FX対応</span>
+      <span class="badge">HD画質・軽量FX</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -827,6 +827,7 @@
     slots: [null, null, null, null],
     audioCtx: null,
     reverbBuffer: null,
+    sharedReverb: null,
     isPlaying: false,
     playStartCtxTime: 0,
     playOffsetSec: 0,
@@ -929,6 +930,7 @@
       const AC = window.AudioContext || window.webkitAudioContext;
       state.audioCtx = new AC();
       state.reverbBuffer = null;
+      state.sharedReverb = null;
     }
     if (state.audioCtx.state === 'suspended') {
       state.audioCtx.resume().catch(() => {});
@@ -936,13 +938,28 @@
     return state.audioCtx;
   }
 
-  // リバーブ用のインパルス応答（IR）を自動生成
+  // 音割れ防止用のマスター出力バス（軽いヘッドルーム＋リミッター）
+  function createMasterBus(ctx, destination) {
+    const preGain = ctx.createGain();
+    preGain.gain.value = 0.85;
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -1.5;
+    limiter.knee.value = 6;
+    limiter.ratio.value = 12;
+    limiter.attack.value = 0.002;
+    limiter.release.value = 0.1;
+    preGain.connect(limiter);
+    limiter.connect(destination);
+    return preGain;
+  }
+
+  // リバーブ用のインパルス応答（IR）を軽量サイズ(1.0s)で自動生成
   function getReverbBuffer(ctx) {
     if (state.reverbBuffer && state.reverbBuffer.sampleRate === ctx.sampleRate) {
       return state.reverbBuffer;
     }
-    const duration = 1.6;
-    const decay = 2.6;
+    const duration = 1.0;
+    const decay = 2.8;
     const length = Math.floor(ctx.sampleRate * duration);
     const impulse = ctx.createBuffer(2, length, ctx.sampleRate);
     for (let ch = 0; ch < 2; ch++) {
@@ -955,48 +972,61 @@
     return impulse;
   }
 
-  // トラックごとのAudioNodeチェーン（Source -> Comp -> Dry/Wet Reverb -> MasterGain -> Dest）を構築
-  function connectTrackAudioChain(ctx, src, track, destination) {
-    const comp = ctx.createDynamicsCompressor();
-    applyCompParams(comp, track.comp || 0);
-
-    const dryGain = ctx.createGain();
-    const wetGain = ctx.createGain();
-    const masterGain = ctx.createGain();
-    const convolver = ctx.createConvolver();
-    convolver.buffer = getReverbBuffer(ctx);
-
-    const rev = Math.max(0, Math.min(1, (track.reverb || 0) / 100));
-    dryGain.gain.value = 1 - rev * 0.35;
-    wetGain.gain.value = rev * 0.85;
-    masterGain.gain.value = track.volume;
-
-    src.connect(comp);
-    comp.connect(dryGain);
-    comp.connect(convolver);
-    convolver.connect(wetGain);
-    dryGain.connect(masterGain);
-    wetGain.connect(masterGain);
-    masterGain.connect(destination);
-
-    return { src, comp, dryGain, wetGain, gain: masterGain };
+  // 全トラックでリバーブ計算機を1つだけ共有
+  function getSharedReverb(ctx, masterBus) {
+    if (!state.sharedReverb || state.sharedReverb.context !== ctx) {
+      const conv = ctx.createConvolver();
+      conv.buffer = getReverbBuffer(ctx);
+      state.sharedReverb = conv;
+    }
+    try { state.sharedReverb.disconnect(); } catch {}
+    state.sharedReverb.connect(masterBus);
+    return state.sharedReverb;
   }
 
   function applyCompParams(compNode, compPct) {
     const c = Math.max(0, Math.min(1, compPct / 100));
-    if (c <= 0.01) {
-      compNode.threshold.value = 0;
-      compNode.knee.value = 0;
-      compNode.ratio.value = 1;
-      compNode.attack.value = 0.003;
-      compNode.release.value = 0.25;
-    } else {
-      compNode.threshold.value = -6 - c * 32; // -6dB 〜 -38dB
-      compNode.knee.value = 18;
-      compNode.ratio.value = 1.5 + c * 10.5; // 1.5:1 〜 12:1
-      compNode.attack.value = 0.005;
-      compNode.release.value = 0.18;
+    compNode.threshold.value = -6 - c * 32;
+    compNode.knee.value = 18;
+    compNode.ratio.value = 1.5 + c * 10.5;
+    compNode.attack.value = 0.005;
+    compNode.release.value = 0.18;
+  }
+
+  // 0%のFXは完全にバイパス（接続しない）してCPU負荷ゼロにする
+  function connectTrackAudioChain(ctx, src, track, masterBus) {
+    const masterGain = ctx.createGain();
+    masterGain.gain.value = track.volume;
+
+    let lastNode = src;
+    let comp = null;
+    if ((track.comp || 0) > 0) {
+      comp = ctx.createDynamicsCompressor();
+      applyCompParams(comp, track.comp);
+      lastNode.connect(comp);
+      lastNode = comp;
     }
+
+    let dryGain = null;
+    let wetGain = null;
+    const rev = Math.max(0, Math.min(1, (track.reverb || 0) / 100));
+    if (rev > 0) {
+      dryGain = ctx.createGain();
+      wetGain = ctx.createGain();
+      const convolver = getSharedReverb(ctx, masterBus);
+      dryGain.gain.value = 1 - rev * 0.35;
+      wetGain.gain.value = rev * 0.65;
+
+      lastNode.connect(dryGain);
+      dryGain.connect(masterGain);
+      lastNode.connect(wetGain);
+      wetGain.connect(convolver);
+    } else {
+      lastNode.connect(masterGain);
+    }
+
+    masterGain.connect(masterBus);
+    return { src, comp, dryGain, wetGain, gain: masterGain };
   }
 
   ['pointerdown', 'keydown'].forEach(ev => {
@@ -1277,7 +1307,7 @@
         offsetMs: Math.round(presetOffsetMs),
         trimStartMs: 0,
         trimEndMs: 0,
-        volume: 0.9,
+        volume: 0.75,
         comp: 0,
         reverb: 0,
         muted: false,
@@ -1323,7 +1353,7 @@
       offsetMs: 0,
       trimStartMs: 0,
       trimEndMs: 0,
-      volume: 0.9,
+      volume: 0.75,
       comp: 0,
       reverb: 0,
       muted: false,
@@ -1872,24 +1902,30 @@
       const compSlider = header.querySelector('.comp-row input');
       const compText = header.querySelectorAll('.comp-row span')[1];
       compSlider.addEventListener('input', (e) => {
+        const prev = track.comp || 0;
         track.comp = Number(e.target.value);
         compText.textContent = `${Math.round(track.comp)}%`;
         const node = state.activeNodes[track.id];
-        if (node && node.comp) {
+        if (node && node.comp && track.comp > 0) {
           applyCompParams(node.comp, track.comp);
+        } else if ((prev === 0) !== (track.comp === 0)) {
+          restartPlaybackIfPlaying(60);
         }
       });
 
       const revSlider = header.querySelector('.rev-row input');
       const revText = header.querySelectorAll('.rev-row span')[1];
       revSlider.addEventListener('input', (e) => {
+        const prev = track.reverb || 0;
         track.reverb = Number(e.target.value);
         revText.textContent = `${Math.round(track.reverb)}%`;
         const node = state.activeNodes[track.id];
-        if (node && node.dryGain && node.wetGain) {
+        if (node && node.dryGain && node.wetGain && track.reverb > 0) {
           const rev = Math.max(0, Math.min(1, track.reverb / 100));
           node.dryGain.gain.value = 1 - rev * 0.35;
-          node.wetGain.gain.value = rev * 0.85;
+          node.wetGain.gain.value = rev * 0.65;
+        } else if ((prev === 0) !== (track.reverb === 0)) {
+          restartPlaybackIfPlaying(60);
         }
       });
 
@@ -2124,6 +2160,8 @@
     state.playStartCtxTime = now;
     state.playOffsetSec = state.currentSec;
 
+    const masterBus = createMasterBus(ctx, ctx.destination);
+
     state.tracks.forEach(t => {
       if (!t.buffer) return;
       if (anySolo ? !t.solo : t.muted) return;
@@ -2132,7 +2170,7 @@
 
       const src = ctx.createBufferSource();
       src.buffer = t.buffer;
-      const chain = connectTrackAudioChain(ctx, src, t, ctx.destination);
+      const chain = connectTrackAudioChain(ctx, src, t, masterBus);
 
       const diff = b.timelineStartSec - state.playOffsetSec;
       if (diff >= 0) {
@@ -2399,6 +2437,7 @@
     });
 
     const dest = ctx.createMediaStreamDestination();
+    const masterBus = createMasterBus(ctx, dest);
     const anySolo = state.tracks.some(t => t.solo);
     const srcs = [];
 
@@ -2473,7 +2512,7 @@
 
       const s = ctx.createBufferSource();
       s.buffer = t.buffer;
-      connectTrackAudioChain(ctx, s, t, dest);
+      connectTrackAudioChain(ctx, s, t, masterBus);
 
       const startAt = b.timelineStartSec - minStartSec;
       if (startAt >= 0) {
