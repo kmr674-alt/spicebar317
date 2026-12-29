@@ -471,14 +471,22 @@
   }
   .rec-meter-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     margin-bottom: 10px;
     font-size: 11px;
     color: var(--muted);
   }
+  .rec-mic-select {
+    max-width: 210px;
+    padding: 4px 8px;
+    font-size: 11px;
+    border-radius: 6px;
+  }
   .rec-meter-bg {
     flex: 1;
+    min-width: 80px;
     height: 10px;
     background: #0c0c12;
     border: 1px solid var(--border);
@@ -678,7 +686,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">HD画質・マイク診断メーター付</span>
+      <span class="badge">HD画質・マイク切替対応</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -720,8 +728,8 @@
       <button type="button" id="closeRecBtn" class="danger">閉じる</button>
     </h2>
     <div class="rec-note">
-      ※ 先に<strong>「全画面＆横向き固定」</strong>を押して横向きに切り替えてください。<br>
-      ※ 下の<strong>マイク入力バー</strong>が声に反応して緑色に動くことを確認してから録画してください。開始位置：<span id="recStartPos">00:00.000</span>
+      ※ USB-Cイヤホン接続時にマイクバーが動かない場合は、下の<strong>「使用マイク」</strong>から内蔵マイク（Speakerphone等）に切り替えてみてください。<br>
+      ※ 先に<strong>「全画面＆横向き固定」</strong>を押して横向きにしてから録画してください。開始位置：<span id="recStartPos">00:00.000</span>
     </div>
     <div class="rec-preview-wrap">
       <video id="recVideo" autoplay playsinline muted class="mirror"></video>
@@ -732,7 +740,10 @@
     </div>
 
     <div id="recMeterRow" class="rec-meter-row">
-      <span>マイク入力</span>
+      <span>使用マイク</span>
+      <select id="recMicSelect" class="rec-mic-select" aria-label="使用マイク選択">
+        <option value="">自動（標準）</option>
+      </select>
       <div class="rec-meter-bg"><div id="recMeterFill" class="rec-meter-fill"></div></div>
       <span id="recMeterStatus">確認中...</span>
     </div>
@@ -815,6 +826,7 @@
   const recState = {
     stream: null,
     facingMode: 'user',
+    selectedMicId: '',
     recorder: null,
     chunks: [],
     isRecording: false,
@@ -848,6 +860,7 @@
     recReviewVideo: document.getElementById('recReviewVideo'),
     recResBadge: document.getElementById('recResBadge'),
     recMeterRow: document.getElementById('recMeterRow'),
+    recMicSelect: document.getElementById('recMicSelect'),
     recMeterFill: document.getElementById('recMeterFill'),
     recMeterStatus: document.getElementById('recMeterStatus'),
     recCountdown: document.getElementById('recCountdown'),
@@ -1246,7 +1259,26 @@
     }, delayMs);
   }
 
-  // ===== カメラ＆マイク診断メーター機能 =====
+  // ===== カメラ＆マイクデバイス選択・診断メーター機能 =====
+  async function populateMicDevices(activeTrack) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const mics = devices.filter(d => d.kind === 'audioinput');
+      const currentId = activeTrack?.getSettings?.()?.deviceId || recState.selectedMicId || '';
+      els.recMicSelect.innerHTML = '<option value="">自動（標準）</option>';
+      mics.forEach((m, idx) => {
+        const opt = document.createElement('option');
+        opt.value = m.deviceId;
+        opt.textContent = m.label || `マイク ${idx + 1}`;
+        if (m.deviceId && m.deviceId === currentId) {
+          opt.selected = true;
+        }
+        els.recMicSelect.appendChild(opt);
+      });
+    } catch {}
+  }
+
   function stopMicMeter() {
     if (recState.meterRafId) {
       cancelAnimationFrame(recState.meterRafId);
@@ -1264,11 +1296,12 @@
     stopMicMeter();
     const audioTracks = stream.getAudioTracks();
     if (!audioTracks.length) {
-      els.recMeterStatus.textContent = '音声トラックなし';
+      els.recMeterStatus.textContent = '音声なし';
       return;
     }
     const track = audioTracks[0];
-    els.recMeterStatus.textContent = track.muted ? 'ミュート中' : '入力OK';
+    populateMicDevices(track);
+    els.recMeterStatus.textContent = track.muted ? 'ミュート' : '待機中';
     try {
       const ctx = ensureAudioCtx();
       const source = ctx.createMediaStreamSource(stream);
@@ -1288,6 +1321,7 @@
         }
         const pct = Math.min(100, Math.round((maxDev / 64) * 100));
         els.recMeterFill.style.width = `${pct}%`;
+        if (pct > 3) els.recMeterStatus.textContent = '入力OK';
         recState.meterRafId = requestAnimationFrame(tick);
       };
       tick();
@@ -1365,6 +1399,9 @@
 
   async function startCameraPreview() {
     stopCameraStream();
+    const audioConstraint = recState.selectedMicId
+      ? { deviceId: { exact: recState.selectedMicId } }
+      : true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
@@ -1373,7 +1410,7 @@
           height: { ideal: 720 },
           aspectRatio: { ideal: 16 / 9 }
         },
-        audio: true
+        audio: audioConstraint
       });
       recState.stream = stream;
       els.recVideo.srcObject = stream;
@@ -1382,6 +1419,10 @@
       setTimeout(updateResBadge, 250);
       startMicMeter(stream);
     } catch (err) {
+      if (recState.selectedMicId) {
+        recState.selectedMicId = '';
+        return startCameraPreview();
+      }
       els.recMeterStatus.textContent = '許可エラー';
       showToast('カメラまたはマイクの許可が必要です: ' + (err.message || err), 4500);
       els.startRecBtn.disabled = true;
@@ -2280,6 +2321,10 @@
   els.openRecBtn.addEventListener('click', openRecModal);
   els.closeRecBtn.addEventListener('click', closeRecModal);
   els.lockLandscapeBtn.addEventListener('click', lockLandscapeMode);
+  els.recMicSelect.addEventListener('change', (e) => {
+    recState.selectedMicId = e.target.value;
+    startCameraPreview();
+  });
   els.switchCamBtn.addEventListener('click', () => {
     recState.facingMode = recState.facingMode === 'user' ? 'environment' : 'user';
     startCameraPreview();
