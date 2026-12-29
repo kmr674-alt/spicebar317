@@ -686,7 +686,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">HD画質・楽器生音録音モード</span>
+      <span class="badge">HD画質・回転対応</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -748,7 +748,6 @@
       <span id="recMeterStatus">確認中...</span>
     </div>
 
-    <!-- 録画前・録画中の操作ボタン -->
     <div id="recLiveActions" class="rec-actions">
       <button type="button" id="lockLandscapeBtn">全画面＆横向き固定</button>
       <button type="button" id="switchCamBtn">カメラ切替（前面/背面）</button>
@@ -756,7 +755,6 @@
       <button type="button" id="stopRecBtn" class="primary" disabled>■ 録画停止</button>
     </div>
 
-    <!-- 録画停止後の確認ボタン -->
     <div id="recReviewActions" class="rec-actions" style="display:none;">
       <button type="button" id="acceptRecBtn" class="success">＋ この映像をトラックに追加</button>
       <button type="button" id="retryRecBtn">↻ 撮り直す</button>
@@ -791,7 +789,7 @@
       <br><a id="manualDownloadLink" href="#" download="spicebar-4split.webm">ファイルを保存する</a>
     </div>
     <div style="font-size:12px;color:var(--muted);margin-top:8px;">
-      配置・前後カット反映済み（30fps固定・48kHz統一・遅延補正 <code>adelay</code>）FFmpeg コマンド：
+      配置・前後カット・回転反映済み（30fps固定・48kHz統一・遅延補正 <code>adelay</code>）FFmpeg コマンド：
     </div>
     <pre id="ffmpegCmd" class="cmd"></pre>
   </div>
@@ -1181,6 +1179,7 @@
         volume: 0.9,
         muted: false,
         solo: false,
+        rotation: 0,
         loading: true
       };
       state.tracks.push(track);
@@ -1223,6 +1222,7 @@
       volume: 0.9,
       muted: false,
       solo: false,
+      rotation: 0,
       loading: false
     });
     syncSlots();
@@ -1422,7 +1422,6 @@
           audio: rawAudioOpts
         });
       } catch {
-        // 一部端末で生音制約が非対応の場合のフォールバック
         stream = await navigator.mediaDevices.getUserMedia({
           video: videoOpts,
           audio: recState.selectedMicId ? { deviceId: { exact: recState.selectedMicId } } : true
@@ -1603,7 +1602,7 @@
       header.className = 'track-header';
       header.innerHTML = `
         <div class="track-top">
-          <img class="thumb" src="${track.thumbUrl}" alt="${track.name}">
+          <img class="thumb" src="${track.thumbUrl}" alt="${track.name}" style="transform: rotate(${track.rotation || 0}deg);">
           <div class="track-meta">
             <input class="track-name-input" type="text" value="${track.name}" aria-label="パート名">
             <div class="track-sub">${track.fileName}</div>
@@ -1618,6 +1617,7 @@
             <input type="file" class="sr-only replace-input" accept="video/*,audio/*">
           </label>
           <button type="button" class="reset-zero-btn" title="ゼロ位置に戻す">0に戻す</button>
+          <button type="button" class="ms-btn rotate-btn" title="書き出し時の向きを90度回転">↻ ${track.rotation || 0}°</button>
           <span class="offset-readout">${track.offsetMs >= 0 ? '+' : ''}${Math.round(track.offsetMs)} ms</span>
         </div>
         <div class="nudge-row">
@@ -1670,6 +1670,11 @@
         restartPlaybackIfPlaying();
         showToast(`「${track.name}」を 0 ms に戻しました`, 1800);
       });
+      header.querySelector('.rotate-btn').addEventListener('click', () => {
+        track.rotation = ((track.rotation || 0) + 90) % 360;
+        renderTracks();
+        showToast(`「${track.name}」の書き出し向きを ${track.rotation}° にしました`, 1800);
+      });
       header.querySelector('.replace-input').addEventListener('change', async (e) => {
         const f = e.target.files?.[0];
         if (!f) return;
@@ -1679,6 +1684,7 @@
         track.peaks = null;
         track.trimStartMs = 0;
         track.trimEndMs = 0;
+        track.rotation = 0;
         track.thumbUrl = await extractVideoThumb(f, track.name, track.color);
         try {
           await decodeTrackFile(track, f);
@@ -2047,7 +2053,11 @@
       if (b.endMs > 0 && b.clipDurSec > 0) trimOpts.push(`-t ${b.clipDurSec.toFixed(3)}`);
       return `${trimOpts.join(' ')} -i "${x.t.fileName}"`.trim();
     }).join(' ');
-    const vFilters = activeEntries.map((x, i) => `[${i}:v]fps=30,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1[v${x.slotIdx}]`).join(';');
+    const vFilters = activeEntries.map((x, i) => {
+      const rot = x.t.rotation || 0;
+      const transpose = rot === 90 ? 'transpose=1,' : rot === 180 ? 'transpose=1,transpose=1,' : rot === 270 ? 'transpose=2,' : '';
+      return `[${i}:v]fps=30,${transpose}scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1[v${x.slotIdx}]`;
+    }).join(';');
     const aFilters = activeEntries.map((x, i) => {
       const b = getTrimBounds(x.t);
       const delay = Math.max(0, Math.round(b.timelineStartSec * 1000));
@@ -2093,11 +2103,13 @@
         const img = document.createElement('img');
         img.src = t.thumbUrl;
         img.alt = t.name;
+        img.style.objectFit = 'contain';
+        img.style.transform = `rotate(${t.rotation || 0}deg)`;
         cell.appendChild(img);
 
         const lbl = document.createElement('div');
         lbl.className = 'grid-label';
-        lbl.textContent = `${t.name} (${t.offsetMs >= 0 ? '+' : ''}${t.offsetMs}ms)`;
+        lbl.textContent = `${t.name} (${t.offsetMs >= 0 ? '+' : ''}${t.offsetMs}ms / ${t.rotation || 0}°)`;
         cell.appendChild(lbl);
 
         const sel = document.createElement('select');
@@ -2174,6 +2186,29 @@
     canvas.width = 1280;
     canvas.height = 720;
     const cctx = canvas.getContext('2d');
+
+    // 縦横比を維持しつつ、トラックの rotation (0/90/180/270) を反映して枠中央に描画
+    function drawMediaFit(ctx2d, el, boxX, boxY, boxW, boxH, rotationDeg = 0) {
+      const rawW = el.videoWidth || el.naturalWidth || boxW;
+      const rawH = el.videoHeight || el.naturalHeight || boxH;
+      if (!rawW || !rawH) return;
+
+      const isQuarterTurn = (rotationDeg === 90 || rotationDeg === 270);
+      const dispW = isQuarterTurn ? rawH : rawW;
+      const dispH = isQuarterTurn ? rawW : rawH;
+      const scale = Math.min(boxW / dispW, boxH / dispH);
+
+      const drawW = rawW * scale;
+      const drawH = rawH * scale;
+      const centerX = boxX + boxW / 2;
+      const centerY = boxY + boxH / 2;
+
+      ctx2d.save();
+      ctx2d.translate(centerX, centerY);
+      ctx2d.rotate((rotationDeg * Math.PI) / 180);
+      ctx2d.drawImage(el, -drawW / 2, -drawH / 2, drawW, drawH);
+      ctx2d.restore();
+    }
 
     const hiddenContainer = document.createElement('div');
     hiddenContainer.style.cssText = 'position:fixed;right:0;bottom:0;width:4px;height:4px;opacity:0.01;pointer-events:none;overflow:hidden;z-index:-1;';
@@ -2313,10 +2348,10 @@
               try { m.el.currentTime = targetTime; } catch {}
             }
             try {
-              cctx.drawImage(m.el, x + 4, y + 4, 632, 352);
+              drawMediaFit(cctx, m.el, x + 4, y + 4, 632, 352, m.track.rotation || 0);
             } catch {}
           } else {
-            cctx.drawImage(m.el, x + 4, y + 4, 632, 352);
+            drawMediaFit(cctx, m.el, x + 4, y + 4, 632, 352, m.track.rotation || 0);
           }
         } else if (m.type === 'video' && m.started && !m.el.paused) {
           m.el.pause();
@@ -2407,6 +2442,7 @@
         offsetMs: t.offsetMs,
         trimStartMs: t.trimStartMs || 0,
         trimEndMs: t.trimEndMs || 0,
+        rotation: t.rotation || 0,
         volume: t.volume,
         muted: t.muted,
         solo: t.solo
