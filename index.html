@@ -159,12 +159,8 @@
     height: 28px;
     cursor: pointer;
   }
-  .seek-wrap input[type="range"] {
-    accent-color: #ff4d4f;
-  }
-  .zoom-wrap input[type="range"] {
-    accent-color: var(--accent);
-  }
+  .seek-wrap input[type="range"] { accent-color: #ff4d4f; }
+  .zoom-wrap input[type="range"] { accent-color: var(--accent); }
   main {
     padding: 14px 16px 80px;
     max-width: 1200px;
@@ -396,12 +392,8 @@
   .trim-handle:hover, .trim-handle:active {
     background: rgba(245, 158, 11, 0.65);
   }
-  .trim-handle.left {
-    transform: translateX(-50%);
-  }
-  .trim-handle.right {
-    transform: translateX(50%);
-  }
+  .trim-handle.left { transform: translateX(-50%); }
+  .trim-handle.right { transform: translateX(50%); }
   .playhead {
     position: absolute;
     top: 0;
@@ -458,11 +450,24 @@
   .rec-preview-wrap video {
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: contain;
+    background: #000;
     display: block;
   }
   .rec-preview-wrap video.mirror {
     transform: scaleX(-1);
+  }
+  .rec-res-badge {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    background: rgba(0,0,0,0.72);
+    color: #cbd5e1;
+    font-size: 11px;
+    font-family: ui-monospace, monospace;
+    padding: 3px 8px;
+    border-radius: 6px;
+    z-index: 4;
   }
   .rec-countdown {
     position: absolute;
@@ -651,7 +656,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">HD画質・横向き録画＆確認対応</span>
+      <span class="badge">HD画質・横向き録画＆音声修正済</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -693,12 +698,13 @@
       <button type="button" id="closeRecBtn" class="danger">閉じる</button>
     </h2>
     <div class="rec-note">
-      ※ スマホは<strong>横向き（自動回転オン）</strong>にして撮影してください。下の<strong>「全画面＆横向き固定」</strong>を押すと自動で横向きにできます（Android Chrome対応）。<br>
-      ※ 必ず<strong>有線イヤホン</strong>を装着してください。録画スタートを押すと <strong>3秒カウントダウン</strong> の後、現在の赤いバーの位置（<span id="recStartPos">00:00.000</span>）から開始します。
+      ※ 先に下の<strong>「全画面＆横向き固定」</strong>を押してカメラを横向き（プレビュー右上が <code>1280x720</code> など横長表示）に切り替えてから録画してください。<br>
+      ※ 必ず<strong>有線イヤホン</strong>を装着してください。開始位置：<span id="recStartPos">00:00.000</span>
     </div>
     <div class="rec-preview-wrap">
       <video id="recVideo" autoplay playsinline muted class="mirror"></video>
       <video id="recReviewVideo" playsinline controls style="display:none;"></video>
+      <div id="recResBadge" class="rec-res-badge">-- x --</div>
       <div id="recCountdown" class="rec-countdown">3</div>
       <div id="recIndicator" class="rec-indicator"><span class="rec-dot"></span>録画中 <span id="recElapsed">00:00</span></div>
     </div>
@@ -809,6 +815,7 @@
     recModalInner: document.getElementById('recModalInner'),
     recVideo: document.getElementById('recVideo'),
     recReviewVideo: document.getElementById('recReviewVideo'),
+    recResBadge: document.getElementById('recResBadge'),
     recCountdown: document.getElementById('recCountdown'),
     recIndicator: document.getElementById('recIndicator'),
     recElapsed: document.getElementById('recElapsed'),
@@ -1206,6 +1213,19 @@
   }
 
   // ===== カメラ録画機能 =====
+  function updateResBadge() {
+    const w = els.recVideo.videoWidth;
+    const h = els.recVideo.videoHeight;
+    if (w && h) {
+      els.recResBadge.textContent = `${w}x${h} ${w >= h ? '(横)' : '(縦)'}`;
+    } else {
+      els.recResBadge.textContent = '-- x --';
+    }
+  }
+
+  els.recVideo.addEventListener('loadedmetadata', updateResBadge);
+  els.recVideo.addEventListener('resize', updateResBadge);
+
   async function lockLandscapeMode() {
     try {
       const target = els.recModalInner;
@@ -1216,12 +1236,14 @@
       }
       if (screen.orientation && screen.orientation.lock) {
         await screen.orientation.lock('landscape');
-        showToast('横向きに固定しました');
-      } else {
-        showToast('全画面にしました。スマホを横向きにして撮影してください');
       }
+      showToast('横向きに切り替え中...');
     } catch {
       showToast('スマホの「自動回転」をオンにして本体を横向きにしてください', 3500);
+    }
+    // 向きが変わったあとにカメラを取り直して解像度を横向きにする
+    if (els.recModal.classList.contains('open') && !recState.isRecording && !recState.pendingFile) {
+      setTimeout(() => startCameraPreview(), 350);
     }
   }
 
@@ -1236,6 +1258,12 @@
     } catch {}
   }
 
+  window.addEventListener('orientationchange', () => {
+    if (els.recModal.classList.contains('open') && !recState.isRecording && !recState.pendingFile) {
+      setTimeout(() => startCameraPreview(), 400);
+    }
+  });
+
   function clearPendingReview() {
     if (recState.reviewUrl) {
       URL.revokeObjectURL(recState.reviewUrl);
@@ -1247,6 +1275,7 @@
     els.recReviewVideo.load();
     els.recReviewVideo.style.display = 'none';
     els.recVideo.style.display = 'block';
+    els.recResBadge.style.display = 'block';
     els.recReviewActions.style.display = 'none';
     els.recLiveActions.style.display = 'flex';
   }
@@ -1271,6 +1300,7 @@
       els.recVideo.srcObject = stream;
       els.recVideo.classList.toggle('mirror', recState.facingMode === 'user');
       els.startRecBtn.disabled = false;
+      setTimeout(updateResBadge, 250);
     } catch (err) {
       showToast('カメラまたはマイクの許可が必要です: ' + (err.message || err), 4500);
       els.startRecBtn.disabled = true;
@@ -1367,6 +1397,9 @@
       els.switchCamBtn.disabled = false;
       stopPlayback();
 
+      // 確認画面で音が正常に出るようマイクの占有を解放する
+      stopCameraStream();
+
       if (!recState.chunks.length) {
         showToast('録画データが保存できませんでした');
         return;
@@ -1377,9 +1410,12 @@
       recState.pendingFile = new File([blob], filename, { type: actualMime });
       recState.reviewUrl = URL.createObjectURL(blob);
 
-      // 確認画面へ切り替え
       els.recVideo.style.display = 'none';
+      els.recResBadge.style.display = 'none';
+      els.recReviewVideo.muted = false;
+      els.recReviewVideo.volume = 1.0;
       els.recReviewVideo.src = recState.reviewUrl;
+      els.recReviewVideo.load();
       els.recReviewVideo.style.display = 'block';
       els.recLiveActions.style.display = 'none';
       els.recReviewActions.style.display = 'flex';
