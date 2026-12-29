@@ -789,6 +789,11 @@
       自動ダウンロードが開始されない場合は、こちらをタップして保存してください：
       <br><a id="manualDownloadLink" href="#" download="spicebar-4split.webm">ファイルを保存する</a>
     </div>
+    <div id="recordedDownloadBox" class="download-fallback" style="background:rgba(94,129,244,0.12);border-color:rgba(94,129,244,0.45);">
+      <div style="font-weight:700;margin-bottom:6px;">録画した個別データも保存しますか？</div>
+      <div id="recordedDownloadList" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;"></div>
+      <button type="button" id="dismissRecordedBtn" style="padding:4px 10px;font-size:12px;">今は保存しない</button>
+    </div>
     <div style="font-size:12px;color:var(--muted);margin-top:8px;">
       配置・前後カット・回転反映済み（30fps固定・48kHz統一・遅延補正 <code>adelay</code>）FFmpeg コマンド：
     </div>
@@ -894,6 +899,9 @@
     progressFill: document.getElementById('progressFill'),
     downloadFallback: document.getElementById('downloadFallback'),
     manualDownloadLink: document.getElementById('manualDownloadLink'),
+    recordedDownloadBox: document.getElementById('recordedDownloadBox'),
+    recordedDownloadList: document.getElementById('recordedDownloadList'),
+    dismissRecordedBtn: document.getElementById('dismissRecordedBtn'),
     ffmpegCmd: document.getElementById('ffmpegCmd'),
     toast: document.getElementById('toast')
   };
@@ -1169,7 +1177,7 @@
     track.loading = false;
   }
 
-  async function addFiles(fileList, presetOffsetMs = 0) {
+  async function addFiles(fileList, presetOffsetMs = 0, isRecorded = false) {
     const files = Array.from(fileList || []);
     if (!files.length) return;
     ensureAudioCtx();
@@ -1198,6 +1206,7 @@
         muted: false,
         solo: false,
         rotation: 0,
+        isRecorded: isRecorded,
         loading: true
       };
       state.tracks.push(track);
@@ -1241,6 +1250,7 @@
       muted: false,
       solo: false,
       rotation: 0,
+      isRecorded: false,
       loading: false
     });
     syncSlots();
@@ -1703,6 +1713,7 @@
         track.trimStartMs = 0;
         track.trimEndMs = 0;
         track.rotation = 0;
+        track.isRecorded = false;
         track.thumbUrl = await extractVideoThumb(f, track.name, track.color);
         try {
           await decodeTrackFile(track, f);
@@ -2172,6 +2183,7 @@
 
   function openExportModal() {
     els.downloadFallback.classList.remove('show');
+    els.recordedDownloadBox.classList.remove('show');
     els.progressWrap.classList.remove('active');
     renderGridPreview();
     els.exportModal.classList.add('open');
@@ -2196,6 +2208,7 @@
     const totalDur = Math.max(1, maxEndSec - minStartSec);
 
     els.renderVideoBtn.disabled = true;
+    els.recordedDownloadBox.classList.remove('show');
     els.progressWrap.classList.add('active');
     els.progressText.textContent = '実写動画を準備中...';
     els.progressFill.style.width = '2%';
@@ -2205,7 +2218,6 @@
     canvas.height = 720;
     const cctx = canvas.getContext('2d');
 
-    // 縦横比を維持しつつ、トラックの rotation (0/90/180/270) を反映して枠中央に描画
     function drawMediaFit(ctx2d, el, boxX, boxY, boxW, boxH, rotationDeg = 0) {
       const rawW = el.videoWidth || el.naturalWidth || boxW;
       const rawH = el.videoHeight || el.naturalHeight || boxH;
@@ -2310,6 +2322,33 @@
       els.renderVideoBtn.disabled = false;
       triggerDownload(blob, filename);
       showToast(`${actualExt.toUpperCase()}形式（HD画質）で書き出しました`);
+
+      // 今回アプリ内で録画したデータがあれば保存確認を表示
+      const recTracks = state.tracks.filter(t => t.isRecorded && t.file);
+      if (recTracks.length > 0) {
+        els.recordedDownloadList.innerHTML = '';
+        recTracks.forEach(rt => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'primary';
+          btn.style.fontSize = '12px';
+          btn.style.padding = '6px 10px';
+          btn.textContent = `↓ ${rt.name} を保存 (${rt.fileName})`;
+          btn.addEventListener('click', () => {
+            const url = URL.createObjectURL(rt.file);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = rt.fileName || `${rt.name}.webm`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 5000);
+            showToast(`「${rt.name}」の録画データを保存しました`, 2000);
+          });
+          els.recordedDownloadList.appendChild(btn);
+        });
+        els.recordedDownloadBox.classList.add('show');
+      }
     };
 
     els.progressText.textContent = `実写動画を合成＆録画中...（HD画質・${actualExt.toUpperCase()}形式）`;
@@ -2386,7 +2425,7 @@
   }
 
   // Events
-  els.mediaInput.addEventListener('change', (e) => addFiles(e.target.files));
+  els.mediaInput.addEventListener('change', (e) => addFiles(e.target.files, 0, false));
   els.openRecBtn.addEventListener('click', openRecModal);
   els.closeRecBtn.addEventListener('click', closeRecModal);
   els.lockLandscapeBtn.addEventListener('click', lockLandscapeMode);
@@ -2406,7 +2445,7 @@
     const offsetToUse = recState.startOffsetMs;
     closeRecModal();
     showToast(`「${fileToAdd.name}」をトラックに追加中...`);
-    await addFiles([fileToAdd], offsetToUse);
+    await addFiles([fileToAdd], offsetToUse, true);
   });
   els.retryRecBtn.addEventListener('click', () => {
     clearPendingReview();
@@ -2415,6 +2454,9 @@
   els.addBlankBtn.addEventListener('click', addBlankTrack);
   els.openExportBtn.addEventListener('click', openExportModal);
   els.closeExportBtn.addEventListener('click', () => els.exportModal.classList.remove('open'));
+  els.dismissRecordedBtn.addEventListener('click', () => {
+    els.recordedDownloadBox.classList.remove('show');
+  });
   els.playBtn.addEventListener('click', () => {
     clearTimeout(resumeTimer);
     if (state.isPlaying) {
