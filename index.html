@@ -656,7 +656,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">HD画質・横向き録画＆音声修正済</span>
+      <span class="badge">HD画質・WebM/Opus音声対応</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -749,7 +749,7 @@
     </div>
     <div id="downloadFallback" class="download-fallback">
       自動ダウンロードが開始されない場合は、こちらをタップして保存してください：
-      <br><a id="manualDownloadLink" href="#" download="spicebar-4split.mp4">ファイルを保存する</a>
+      <br><a id="manualDownloadLink" href="#" download="spicebar-4split.webm">ファイルを保存する</a>
     </div>
     <div style="font-size:12px;color:var(--muted);margin-top:8px;">
       配置・前後カット反映済み（30fps固定・48kHz統一・遅延補正 <code>adelay</code>）FFmpeg コマンド：
@@ -926,11 +926,11 @@
 
   function pickRecorderMime() {
     const candidates = [
-      { mime: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4' },
-      { mime: 'video/mp4;codecs=avc1,mp4a.40.2', ext: 'mp4' },
-      { mime: 'video/mp4', ext: 'mp4' },
       { mime: 'video/webm;codecs=vp8,opus', ext: 'webm' },
-      { mime: 'video/webm', ext: 'webm' }
+      { mime: 'video/webm;codecs=vp9,opus', ext: 'webm' },
+      { mime: 'video/webm', ext: 'webm' },
+      { mime: 'video/mp4;codecs=avc1,mp4a.40.2', ext: 'mp4' },
+      { mime: 'video/mp4', ext: 'mp4' }
     ];
     for (const c of candidates) {
       if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(c.mime)) {
@@ -1241,7 +1241,6 @@
     } catch {
       showToast('スマホの「自動回転」をオンにして本体を横向きにしてください', 3500);
     }
-    // 向きが変わったあとにカメラを取り直して解像度を横向きにする
     if (els.recModal.classList.contains('open') && !recState.isRecording && !recState.pendingFile) {
       setTimeout(() => startCameraPreview(), 350);
     }
@@ -1396,8 +1395,6 @@
       els.startRecBtn.disabled = false;
       els.switchCamBtn.disabled = false;
       stopPlayback();
-
-      // 確認画面で音が正常に出るようマイクの占有を解放する
       stopCameraStream();
 
       if (!recState.chunks.length) {
@@ -1419,7 +1416,7 @@
       els.recReviewVideo.style.display = 'block';
       els.recLiveActions.style.display = 'none';
       els.recReviewActions.style.display = 'flex';
-      showToast('映像を確認して「トラックに追加」か「撮り直す」を選んでください');
+      showToast(`録画完了: ${actualMime} (${Math.round(blob.size / 1024)}KB) / 音が出ない場合は本体のメディア音量を確認`, 5000);
     };
 
     recState.recorder = rec;
