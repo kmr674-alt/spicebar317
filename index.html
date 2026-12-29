@@ -211,7 +211,7 @@
     width: 64px;
     height: 44px;
     border-radius: 6px;
-    object-fit: cover;
+    object-fit: contain;
     background: #0d0d12;
     border: 1px solid var(--border);
     flex-shrink: 0;
@@ -569,7 +569,7 @@
   .grid-cell {
     position: relative;
     aspect-ratio: 16 / 9;
-    background: #17171f;
+    background: #09090d;
     border-radius: 6px;
     overflow: hidden;
     display: flex;
@@ -582,8 +582,9 @@
   .grid-cell img {
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: contain;
     display: block;
+    background: #09090d;
   }
   .grid-select {
     position: absolute;
@@ -948,6 +949,15 @@
     return { durMs, startMs, endMs, clipStartSec, clipDurSec, timelineStartSec, timelineEndSec };
   }
 
+  function getThumbTransform(rotationDeg, boxW, boxH) {
+    const rot = rotationDeg || 0;
+    if (rot === 90 || rot === 270) {
+      const s = Math.min(boxW / boxH, boxH / boxW);
+      return `rotate(${rot}deg) scale(${s.toFixed(3)})`;
+    }
+    return `rotate(${rot}deg)`;
+  }
+
   function updatePlayheadUI(sec) {
     const clamped = Math.max(0, sec);
     els.timecode.textContent = formatTime(clamped);
@@ -1054,7 +1064,15 @@
           c.width = 320;
           c.height = 180;
           const ctx = c.getContext('2d');
-          ctx.drawImage(video, 0, 0, 320, 180);
+          ctx.fillStyle = '#0d0d12';
+          ctx.fillRect(0, 0, 320, 180);
+
+          const vw = video.videoWidth || 320;
+          const vh = video.videoHeight || 180;
+          const scale = Math.min(320 / vw, 180 / vh);
+          const dw = vw * scale;
+          const dh = vh * scale;
+          ctx.drawImage(video, (320 - dw) / 2, (180 - dh) / 2, dw, dh);
 
           const data = ctx.getImageData(0, 0, 320, 180).data;
           let sum = 0;
@@ -1602,7 +1620,7 @@
       header.className = 'track-header';
       header.innerHTML = `
         <div class="track-top">
-          <img class="thumb" src="${track.thumbUrl}" alt="${track.name}" style="transform: rotate(${track.rotation || 0}deg);">
+          <img class="thumb" src="${track.thumbUrl}" alt="${track.name}" style="transform: ${getThumbTransform(track.rotation, 64, 44)};">
           <div class="track-meta">
             <input class="track-name-input" type="text" value="${track.name}" aria-label="パート名">
             <div class="track-sub">${track.fileName}</div>
@@ -2104,7 +2122,7 @@
         img.src = t.thumbUrl;
         img.alt = t.name;
         img.style.objectFit = 'contain';
-        img.style.transform = `rotate(${t.rotation || 0}deg)`;
+        img.style.transform = getThumbTransform(t.rotation, 16, 9);
         cell.appendChild(img);
 
         const lbl = document.createElement('div');
