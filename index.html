@@ -686,7 +686,7 @@
   <header>
     <h1>
       SpiceBar用 波形同期エディタ
-      <span class="badge">HD画質・マイク切替対応</span>
+      <span class="badge">HD画質・楽器生音録音モード</span>
     </h1>
     <div class="toolbar">
       <input type="file" id="mediaInput" class="sr-only" accept="video/*,audio/*" multiple>
@@ -728,7 +728,7 @@
       <button type="button" id="closeRecBtn" class="danger">閉じる</button>
     </h2>
     <div class="rec-note">
-      ※ USB-Cイヤホン接続時にマイクバーが動かない場合は、下の<strong>「使用マイク」</strong>から内蔵マイク（Speakerphone等）に切り替えてみてください。<br>
+      ※ 音の途切れを防ぐため、ノイズ抑制・エコーキャンセルを自動でOFF（楽器向け生音モード）にしています。<br>
       ※ 先に<strong>「全画面＆横向き固定」</strong>を押して横向きにしてから録画してください。開始位置：<span id="recStartPos">00:00.000</span>
     </div>
     <div class="rec-preview-wrap">
@@ -1301,7 +1301,7 @@
     }
     const track = audioTracks[0];
     populateMicDevices(track);
-    els.recMeterStatus.textContent = track.muted ? 'ミュート' : '待機中';
+    els.recMeterStatus.textContent = track.muted ? 'ミュート' : '生音OK';
     try {
       const ctx = ensureAudioCtx();
       const source = ctx.createMediaStreamSource(stream);
@@ -1399,19 +1399,35 @@
 
   async function startCameraPreview() {
     stopCameraStream();
-    const audioConstraint = recState.selectedMicId
-      ? { deviceId: { exact: recState.selectedMicId } }
-      : true;
+    const rawAudioOpts = {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false
+    };
+    if (recState.selectedMicId) {
+      rawAudioOpts.deviceId = { exact: recState.selectedMicId };
+    }
+    const videoOpts = {
+      facingMode: recState.facingMode,
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+      aspectRatio: { ideal: 16 / 9 }
+    };
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: recState.facingMode,
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-          aspectRatio: { ideal: 16 / 9 }
-        },
-        audio: audioConstraint
-      });
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: videoOpts,
+          audio: rawAudioOpts
+        });
+      } catch {
+        // 一部端末で生音制約が非対応の場合のフォールバック
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: videoOpts,
+          audio: recState.selectedMicId ? { deviceId: { exact: recState.selectedMicId } } : true
+        });
+      }
       recState.stream = stream;
       els.recVideo.srcObject = stream;
       els.recVideo.classList.toggle('mirror', recState.facingMode === 'user');
